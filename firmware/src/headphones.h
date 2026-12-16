@@ -20,6 +20,19 @@ void headphones_start(const headphones_callbacks_t *callbacks);
 void headphones_sound(bool on); // whether there is sound to send
 
 bool headphones_connected(void);
+
+typedef enum {
+    HEADPHONES_OFF, HEADPHONES_SEARCHING, HEADPHONES_CONNECTING, HEADPHONES_PAIRING, HEADPHONES_CONNECTED
+} headphones_state_t;
+headphones_state_t headphones_state(void);
+int headphones_paired_count(void);
+const char *headphones_paired_name(int index); // these count from 0
+bool headphones_paired_connected(int index);
+int headphones_found_count(void);
+const char *headphones_found_name(int index);
+int headphones_found_signal(int index); // dBm
+
+// These print what happens, and count from 1
 void headphones_find(void);
 void headphones_pair(int number);    // from the last search, counting from 1
 void headphones_connect(int number); // from the paired list; 0 means the last used

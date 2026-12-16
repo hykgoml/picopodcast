@@ -18,7 +18,8 @@ file(WRITE ${CMAKE_BINARY_DIR}/clip.S
 set_source_files_properties(${CMAKE_BINARY_DIR}/clip.S PROPERTIES OBJECT_DEPENDS ${CLIP})
 
 add_executable(player
-    src/main.c src/headphones.c src/player.c src/decoder.c src/known.c ${CMAKE_BINARY_DIR}/clip.S)
+    src/main.c src/app.c src/headphones.c src/player.c src/decoder.c src/known.c
+    src/ui.c src/gfx.c src/font_data.c src/display.c ${CMAKE_BINARY_DIR}/clip.S)
 target_include_directories(player PRIVATE src)
 target_include_directories(player SYSTEM PRIVATE third_party)
 target_compile_options(player PRIVATE -Wall -Wextra)
@@ -26,7 +27,7 @@ target_compile_definitions(player PRIVATE
     CYW43_LWIP=0 # Bluetooth only, no Wi-Fi networking
     PICO_STDIO_USB_STDOUT_TIMEOUT_US=10000) # never hold up the audio for a slow terminal
 target_link_libraries(player PRIVATE
-    pico_stdlib pico_multicore pico_flash
+    pico_stdlib pico_multicore pico_flash hardware_spi hardware_dma hardware_pwm
     pico_cyw43_arch_poll pico_btstack_cyw43 pico_btstack_classic pico_btstack_sbc_encoder)
 pico_enable_stdio_usb(player 1)
 pico_enable_stdio_uart(player 0)

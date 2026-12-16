@@ -687,6 +687,30 @@ static bool off(void) {
 
 bool headphones_connected(void) { return state == CONNECTED; }
 
+headphones_state_t headphones_state(void) {
+    switch (state) {
+    case SEARCHING:
+    case NAMING: return HEADPHONES_SEARCHING;
+    case CONNECTING: return pairing ? HEADPHONES_PAIRING : HEADPHONES_CONNECTING;
+    case CONNECTED: return HEADPHONES_CONNECTED;
+    case LEAVING: // closing one connection to start something else
+        return then == THEN_PAIR ? HEADPHONES_PAIRING : then == THEN_FIND ? HEADPHONES_SEARCHING
+               : then == THEN_CONNECT ? HEADPHONES_CONNECTING : HEADPHONES_OFF;
+    default: return HEADPHONES_OFF;
+    }
+}
+
+int headphones_paired_count(void) { return (int)known.count; }
+const char *headphones_paired_name(int i) { return (uint32_t)i < known.count ? name_of(known.devices[i].addr) : ""; }
+bool headphones_paired_connected(int i) {
+    return (uint32_t)i < known.count && state == CONNECTED && bd_addr_cmp(known.devices[i].addr, peer) == 0;
+}
+int headphones_found_count(void) { return found_count; }
+const char *headphones_found_name(int i) {
+    return i < found_count ? found[i].name[0] ? found[i].name : bd_addr_to_str(found[i].addr) : "";
+}
+int headphones_found_signal(int i) { return i < found_count ? found[i].rssi : -100; }
+
 void headphones_find(void) {
     if (off()) return;
     if (state == SEARCHING || state == NAMING) {

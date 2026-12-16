@@ -1,0 +1,92 @@
+// Stands in for the real player, so the screens can be tried on the Mac.
+#include <stddef.h>
+#include <string.h>
+#include "ui.h"
+
+#define COUNT(a) ((int)(sizeof(a) / sizeof *(a)))
+
+static const char *const shows[] = {
+    "Fresh Air", "Hidden Brain", "No Such Thing As A Fish", "Ologies", "Radiolab", "Café Öğleden – “Señal”",
+    "Science Friday", "Serial", "Stuff You Missed in History Class", "This American Life", "Wait Wait... Don't Tell Me!",
+    "Show 12", "Show 13", "Show 14", "Show 15", "Show 16", "Show 17", "Show 18", "Show 19", "Show 20",
+    "Show 21", "Show 22", "Show 23", "Show 24", "Show 25", "Show 26", "Show 27", "An empty show"};
+static ui_episode_t episodes[] = {
+    {"The Flight Before Christmas", "Dec 11", 2500, 1052, false},
+    {"Terrestrials: The Dark", "Dec 12", 1860, 0, false},
+    {"The Almost Perfect Match", "Dec 4", 1700, 0, true}};
+
+static ui_playing_t now_playing = {.volume = 70};
+static ui_earbuds_state_t state = EARBUDS_CONNECTED;
+static int paired = 1, found;
+static uint32_t timer;
+int fake_skips, fake_changes, fake_forgotten = -2;
+
+static int show_count(void) { return COUNT(shows); }
+static const char *show_title(int i) { return shows[i]; }
+static int episode_count(int i) { return i == 3 ? 2 : i == COUNT(shows) - 1 ? 0 : 3; }
+static ui_episode_t episode(int show, int i) { (void)show; return episodes[i]; }
+static ui_playing_t playing(void) { return now_playing; }
+
+static const char *toggle(void) {
+    if (!now_playing.playing && state != EARBUDS_CONNECTED) return "No earbuds";
+    now_playing.playing = !now_playing.playing;
+    return NULL;
+}
+static const char *play(int show, int i) {
+    if (!now_playing.loaded || now_playing.show != show || now_playing.episode != i) {
+        now_playing.loaded = true;
+        now_playing.show = show;
+        now_playing.episode = i;
+        now_playing.position_ms = episodes[i].finished ? 0 : episodes[i].position_s * 1000;
+        now_playing.length_ms = episodes[i].length_s * 1000;
+        now_playing.playing = false;
+    }
+    return now_playing.playing ? NULL : toggle();
+}
+static void skip(int32_t ms) {
+    int64_t to = (int64_t)now_playing.position_ms + ms;
+    now_playing.position_ms = to < 0 ? 0 : to > now_playing.length_ms ? now_playing.length_ms : (uint32_t)to;
+    fake_skips++;
+}
+static void set_volume(int volume) { now_playing.volume = volume; }
+
+static ui_earbuds_state_t earbuds_state(void) { return state; }
+static int paired_count(void) { return paired; }
+static const char *paired_name(int i) { return i ? "Kitchen speaker" : "EarFun Free 2S"; }
+static bool paired_connected(int i) { return i == 0 && state == EARBUDS_CONNECTED; }
+static void connect(int i) { (void)i; state = EARBUDS_CONNECTING; timer = 0; }
+static void disconnect(void) { state = EARBUDS_OFF; now_playing.playing = false; }
+static void forget(int i) { fake_forgotten = i; disconnect(); paired = 0; }
+static void search(void) { disconnect(); state = EARBUDS_SEARCHING; found = 0; timer = 0; }
+static void stop_search(void) { state = EARBUDS_OFF; }
+static int found_count(void) { return found; }
+static const char *found_name(int i) { return i ? "Living room speaker" : "EarFun Free 2S"; }
+static int found_signal(int i) { return i ? -80 : -50; }
+static void pair(int i) { (void)i; state = EARBUDS_PAIRING; timer = 0; }
+static const char *test_sound(void) { return state == EARBUDS_CONNECTED ? "Playing a test" : "No earbuds"; }
+static void setting_changed(ui_setting_t setting) { (void)setting; fake_changes++; }
+
+static const ui_host_t host = {
+    show_count, show_title, episode_count, episode, playing, play, toggle, skip, set_volume,
+    earbuds_state, paired_count, paired_name, paired_connected, connect, disconnect, forget,
+    search, stop_search, found_count, found_name, found_signal, pair, test_sound, setting_changed};
+
+void fake_start(uint32_t now) { ui_start(&host, now); }
+void fake_position(uint32_t ms, uint32_t length) { now_playing.position_ms = ms; now_playing.length_ms = length; }
+
+void fake_pass(uint32_t ms) { // let time go by
+    timer += ms;
+    if (now_playing.playing) {
+        now_playing.position_ms += ms;
+        if (now_playing.position_ms >= now_playing.length_ms) {
+            now_playing.position_ms = now_playing.length_ms;
+            now_playing.playing = false;
+        }
+    }
+    if (state == EARBUDS_SEARCHING) {
+        found = timer > 4000 ? 2 : timer > 2000 ? 1 : 0;
+        if (timer > 10000) state = EARBUDS_OFF;
+    }
+    if (state == EARBUDS_CONNECTING && timer > 2000) state = EARBUDS_CONNECTED;
+    if (state == EARBUDS_PAIRING && timer > 3000) { state = EARBUDS_CONNECTED; paired = 1; }
+}

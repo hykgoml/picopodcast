@@ -1,0 +1,20 @@
+// Ties the sound, the earbuds and the screens together.
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include "headphones.h"
+#include "ui.h"
+
+extern const ui_host_t app_screens;
+extern const headphones_callbacks_t app_headphones;
+
+void app_init(void);
+void app_tick(void); // call about every 20 ms
+void app_play(bool on);
+void app_skip(int32_t ms);
+void app_start_over(void);
+void app_set_volume(int percent);
+bool app_toggle_repeat(void);
+void app_chime(void);
+void app_stay_paused(void); // do not carry on by itself at the next connection
+void app_print_status(void);
