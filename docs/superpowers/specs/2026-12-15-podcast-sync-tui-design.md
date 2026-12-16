@@ -6,27 +6,35 @@ Status: awaiting user review
 ## Goal
 
 A terminal app on macOS that manages podcast subscriptions and syncs episodes
-to a LilyGO T-Embed used as a standalone podcast player.
+to a standalone, Bluetooth-only podcast player built on a Pimoroni Pico LiPo 2
+XL W.
 
 The project has two sub-projects:
 
 1. **This spec:** the Mac app, and the card layout both sides share.
-2. **Later spec:** player firmware (PlatformIO + Arduino), including USB drive
-   mode, playback, controls and progress tracking.
+2. **Later spec:** player firmware (C/C++ with the Pico SDK), including USB drive
+   mode, Bluetooth playback, controls and progress tracking. Its first milestone
+   is playing a test sound through the user's own headphones.
 
 This spec is complete when the app can sync to a mounted FAT32 card or a local
 folder. It does not depend on the firmware.
 
 ## Hardware context
 
-Confirmed by querying the chip: ESP32-S3, 8 MB PSRAM, 16 MB flash, Wi-Fi and
-Bluetooth LE. From LilyGO's T-Embed repository: 320x170 LCD, rotary encoder with
-button, I2S audio output, microSD slot.
+The parts have been chosen but not tested.
 
-Playback is assumed to be through the built-in speaker. The ESP32-S3 has no
-Bluetooth Classic, so ordinary Bluetooth headphones are not supported.
+| Part | Role | Pins |
+|---|---|---|
+| Pimoroni Pico LiPo 2 XL W | RP2350B, 16 MB flash, 8 MB PSRAM, Bluetooth | |
+| Pico Display Pack 2.0 | 320x240 LCD, four buttons, RGB LED | GP6-8, GP12-20 |
+| Adafruit microSD breakout | Episode storage, on SPI1 | GP31 (TX), GP44 (RX), GP45 (CS), GP46 (SCK) |
 
-The card's capacity and format have not been checked.
+Audio goes only to Bluetooth headphones or speakers (A2DP source). There is no
+speaker or wired output. No battery has been chosen, so the player runs from USB
+power until one is added.
+
+The LilyGO T-Embed considered first was rejected because the ESP32-S3 has no
+Bluetooth Classic.
 
 ## Decisions
 
@@ -34,7 +42,8 @@ The card's capacity and format have not been checked.
 |---|---|
 | Transfer | Player exposes its card as a USB drive; the app copies files |
 | Selection | Automatic newest-N per show, with pin and skip |
-| Audio | Every episode converted to mono MP3, 64 kbps CBR, 44.1 kHz |
+| Audio output | Bluetooth only |
+| Audio files | Every episode converted to mono MP3, 64 kbps CBR, 44.1 kHz |
 | Adding shows | Name search, feed URL, OPML import |
 | App stack | Python 3.12, `uv`, Textual, httpx, feedparser, SQLite, ffmpeg |
 
@@ -101,18 +110,32 @@ The card must be FAT32. All managed content is under `/podcasts`.
 /podcasts/device.json
 /podcasts/library.json
 /podcasts/progress.json
-/podcasts/<show-id>/<episode-id>.mp3
+/podcasts/<show folder>/<YYYY-MM-DD> <episode title> [<short-id>].mp3
 ```
 
-IDs are lowercase hex, so all paths are short ASCII. `show-id` is the first 16
-hex characters of `sha256(feed_url)`. JSON is UTF-8. Each file has a `version`
+For example: `/podcasts/Show A/2026-12-14 Episode 120 [fedcba98].mp3`.
+
+- A show's ID is the first 16 hex characters of `sha256(feed_url)`.
+- `short-id` is the first 8 characters of the episode ID. The date is omitted if
+  unknown.
+- Titles in paths are converted to ASCII, stripped of characters FAT32 forbids
+  and of leading or trailing dots and spaces, and cut to 80 characters. An empty
+  result becomes `Show` or `Episode`. Full titles are kept in `library.json`.
+- If two shows would share a folder name, ignoring case, the later one gets the
+  first 8 characters of its show ID appended in brackets.
+- Folder and file names are chosen once and stored in the database. Later title
+  changes in a feed do not rename anything.
+
+Each MP3 has ID3v2.3 tags: title, date, and the show name as artist and album.
+
+JSON is UTF-8. Each file has a `version`
 field, initially 1. A reader that finds an unsupported version must stop and
 report it rather than overwrite the file.
 
 `device.json` is written once, during setup:
 
 ```json
-{"version": 1, "device_id": "a uuid", "name": "T-Embed"}
+{"version": 1, "device_id": "a uuid", "name": "Podcast Player"}
 ```
 
 `library.json` is written only by the Mac. Shows are sorted by title and
@@ -127,6 +150,7 @@ episodes newest first:
     "episodes": [{
       "id": "fedcba9876543210",
       "title": "Episode 120",
+      "path": "Show A/2026-12-14 Episode 120 [fedcba98].mp3",
       "published": "2026-12-14",
       "duration_s": 3120,
       "size_bytes": 24960000,
@@ -136,7 +160,7 @@ episodes newest first:
 }
 ```
 
-`published` may be null.
+`path` is relative to `/podcasts`. `published` may be null.
 
 `progress.json` is written only by the player. It may be absent:
 
@@ -150,15 +174,17 @@ episodes newest first:
 ```
 
 It has no timestamps because the player has no reliable clock. The player
-ignores unknown files and builds paths from IDs.
+plays only files listed in `library.json` and ignores all others.
 
 ## Device setup
 
 The app lists mounted removable volumes and the user chooses one. It then
 writes `device.json` and remembers the `device_id`. If the card already has a
-`device.json`, the app offers to adopt it. Adoption shows how many files match
-`/podcasts/<16 hex>/<16 hex>.mp3` and, once confirmed, records them as managed
-by the app. Later syncs may then keep, replace or remove them.
+`device.json`, the app offers to adopt it. Adoption scans
+`/podcasts` for MP3s one folder deep whose names end in ` [<8 hex>].mp3`, shows
+how many it found and, once confirmed, records them as managed by the app. It
+matches them to known episodes by show folder and short ID. It does not trust
+paths read from the card's `library.json`. Later syncs may then keep, replace or remove them.
 
 The app never formats a card. If the card is not FAT32, it explains the problem
 and stops. It syncs only to a volume whose `device_id` it remembers.
@@ -194,7 +220,7 @@ suggest lowering limits or removing pins.
 1. Remove leftover `.part` files that match the managed naming pattern.
 2. Write `library.json` listing only episodes that are staying.
 3. Delete removed episodes.
-4. Copy each new episode to `<episode-id>.mp3.part`, flush it, check its size,
+4. Copy each new episode to its final name plus `.part`, flush it, check its size,
    then rename it.
 5. Write the final `library.json`.
 6. Flush and eject with `diskutil eject`, then report that unplugging is safe.
