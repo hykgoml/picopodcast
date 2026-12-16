@@ -1,7 +1,7 @@
 # Podcast Player: Mac Sync TUI and Card Contract
 
 Date: 2026-12-15
-Status: awaiting user review
+Status: approved
 
 ## Goal
 
@@ -32,7 +32,7 @@ reader have not been tested.
 |---|---|---|
 | Raspberry Pi Pico 2 W (already owned) | RP2350, 520 KB RAM, 4 MB flash, Bluetooth | |
 | Pico Display Pack 2.0 | 320x240 LCD, four buttons, RGB LED | GP6-8, GP12-20 |
-| Adafruit microSD breakout | Episode storage, on SPI1 | GP9 (CS), GP10 (SCK), GP11 (TX), GP28 (RX) |
+| Generic 3.3 V SPI microSD breakout (already owned) | Episode storage, on SPI1 | GP9 (CS), GP10 (SCK), GP11 (TX), GP28 (RX) |
 
 Audio goes only to Bluetooth headphones or speakers (A2DP source). There is no
 speaker or wired output. Power comes from a USB power bank, so there is no
