@@ -1,0 +1,89 @@
+import pytest
+
+from podsync.feeds import Feed, FeedItem
+from podsync.library import Library
+
+
+@pytest.fixture
+def library():
+    return Library(":memory:")
+
+
+def feed(title="Show", *names):
+    return Feed(title, [FeedItem(n, f"Title {n}", f"https://x/{n}.mp3", "2026-01-01", i)
+                        for i, n in enumerate(names)])
+
+
+def test_episodes_are_newest_first(library):
+    show = library.save_feed("https://a", feed("Show", "old", "new"))
+    assert [e.title for e in library.episodes(show.id)] == ["Title new", "Title old"]
+
+
+def test_folder_collision_ignores_case(library):
+    assert library.save_feed("https://a", feed("My Show")).folder == "My Show"
+    second = library.save_feed("https://b", feed("MY SHOW"))
+    assert second.folder == f"MY SHOW [{second.id[:8]}]"
+
+
+def test_refresh_keeps_names_and_state(library):
+    show = library.save_feed("https://a", feed("Show", "1"))
+    before = library.episodes(show.id)[0]
+    library.toggle_pin(before.id)
+    library.change_keep(show.id, 2)
+    renamed = Feed("New name", [FeedItem("1", "New title", "https://x/moved.mp3", "2026-02-02", 9)])
+    show = library.save_feed("https://a", renamed)
+    after = library.episodes(show.id)[0]
+    assert (show.title, show.folder, show.keep) == ("New name", "Show", 5)
+    assert (after.title, after.url) == ("New title", "https://x/moved.mp3")
+    assert after.filename == before.filename and after.pinned
+
+
+def test_episodes_dropped_from_feed_are_kept(library):
+    show = library.save_feed("https://a", feed("Show", "1", "2"))
+    library.save_feed("https://a", feed("Show", "2"))
+    assert len(library.episodes(show.id)) == 2
+
+
+def test_pin_and_skip_exclude_each_other(library):
+    show = library.save_feed("https://a", feed("Show", "1"))
+    get = lambda: library.episodes(show.id)[0]
+    library.toggle_pin(get().id)
+    library.toggle_skip(get().id)
+    assert get().skipped and not get().pinned
+    library.toggle_pin(get().id)
+    assert get().pinned and not get().skipped
+    library.toggle_pin(get().id)
+    assert not get().pinned
+
+
+def test_finished_is_permanent(library):
+    show = library.save_feed("https://a", feed("Show", "1"))
+    id = library.episodes(show.id)[0].id
+    library.save_progress([(id, 50, True), ("unknown", 1, False)])
+    library.save_progress([(id, 10, False)])
+    assert library.episode(id).finished
+
+
+def test_keep_has_limits(library):
+    show = library.save_feed("https://a", feed())
+    library.change_keep(show.id, -10)
+    assert library.show(show.id).keep == 0
+    library.change_keep(show.id, 1000)
+    assert library.show(show.id).keep == 50
+
+
+def test_unsubscribe_keeps_copy_records(library):
+    show = library.save_feed("https://a", feed("Show", "1"))
+    id = library.episodes(show.id)[0].id
+    library.record_copy("dev", "Show/x.mp3", 5)
+    library.unsubscribe(show.id)
+    assert library.shows() == [] and library.episode(id) is None
+    assert library.copies("dev") == {"Show/x.mp3": 5}
+
+
+def test_data_survives_reopening(tmp_path):
+    path = tmp_path / "sub" / "library.db"
+    first = Library(path)
+    first.save_feed("https://a", feed("Show", "1"))
+    first.close()
+    assert [s.title for s in Library(path).shows()] == ["Show"]

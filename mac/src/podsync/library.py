@@ -1,0 +1,165 @@
+"""Local storage for subscriptions, episode state and records of copied files."""
+
+import sqlite3
+import threading
+from collections.abc import Iterable
+from pathlib import Path
+
+from .feeds import Feed
+from .models import Episode, Show
+from .naming import episode_filename, episode_id, safe_title, show_id
+
+MAX_KEEP = 50
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS shows (
+    id TEXT PRIMARY KEY, feed_url TEXT NOT NULL, title TEXT NOT NULL,
+    folder TEXT NOT NULL UNIQUE COLLATE NOCASE, keep INTEGER NOT NULL DEFAULT 3,
+    etag TEXT, modified TEXT, error TEXT);
+CREATE TABLE IF NOT EXISTS episodes (
+    id TEXT PRIMARY KEY, show_id TEXT NOT NULL REFERENCES shows(id) ON DELETE CASCADE,
+    title TEXT NOT NULL, url TEXT NOT NULL, filename TEXT NOT NULL, published TEXT,
+    sort_key INTEGER NOT NULL DEFAULT 0, duration_s INTEGER,
+    pinned INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0,
+    finished INTEGER NOT NULL DEFAULT 0, position_s INTEGER NOT NULL DEFAULT 0, error TEXT);
+CREATE INDEX IF NOT EXISTS episodes_by_show ON episodes(show_id, sort_key DESC);
+CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS copies (
+    device_id TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
+    PRIMARY KEY (device_id, path));
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+
+class Library:
+    """Safe to use from several threads: one connection guarded by a lock."""
+
+    def __init__(self, path: Path | str):
+        if path != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._db = sqlite3.connect(path, check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA foreign_keys = ON")
+        self._db.executescript(_SCHEMA)
+        self._lock = threading.RLock()
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    def _run(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
+        with self._lock, self._db:
+            return self._db.execute(sql, args).fetchall()
+
+    # Shows
+
+    def shows(self) -> list[Show]:
+        rows = self._run("SELECT * FROM shows ORDER BY title COLLATE NOCASE, id")
+        return [Show(**dict(row)) for row in rows]
+
+    def show(self, id: str) -> Show | None:
+        rows = self._run("SELECT * FROM shows WHERE id = ?", (id,))
+        return Show(**dict(rows[0])) if rows else None
+
+    def save_feed(self, feed_url: str, feed: Feed) -> Show:
+        """Subscribe to a feed, or update it if already subscribed."""
+        id = show_id(feed_url)
+        with self._lock, self._db:
+            if self.show(id) is None:
+                folder = safe_title(feed.title, "Show")
+                if self._db.execute("SELECT 1 FROM shows WHERE folder = ?", (folder,)).fetchone():
+                    folder = f"{folder} [{id[:8]}]"
+                self._db.execute(
+                    "INSERT INTO shows (id, feed_url, title, folder) VALUES (?, ?, ?, ?)",
+                    (id, feed_url, feed.title, folder))
+            self._db.execute(
+                "UPDATE shows SET title = ?, etag = ?, modified = ?, error = NULL WHERE id = ?",
+                (feed.title, feed.etag, feed.modified, id))
+            for item in feed.items:
+                eid = episode_id(feed_url, item.identity)
+                self._db.execute(
+                    """INSERT INTO episodes
+                       (id, show_id, title, url, filename, published, sort_key, duration_s)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(id) DO UPDATE SET title = excluded.title, url = excluded.url,
+                       published = excluded.published, sort_key = excluded.sort_key,
+                       duration_s = excluded.duration_s""",
+                    (eid, id, item.title, item.url,
+                     episode_filename(item.published, item.title, eid),
+                     item.published, item.sort_key, item.duration_s))
+            return self.show(id)
+
+    def set_show_error(self, id: str, error: str | None) -> None:
+        self._run("UPDATE shows SET error = ? WHERE id = ?", (error, id))
+
+    def change_keep(self, id: str, delta: int) -> None:
+        self._run("UPDATE shows SET keep = MAX(0, MIN(?, keep + ?)) WHERE id = ?",
+                  (MAX_KEEP, delta, id))
+
+    def unsubscribe(self, id: str) -> None:
+        """Forget a show. Copy records stay so its files are removed at the next sync."""
+        self._run("DELETE FROM shows WHERE id = ?", (id,))
+
+    # Episodes
+
+    def episodes(self, show_id: str) -> list[Episode]:
+        rows = self._run(
+            "SELECT * FROM episodes WHERE show_id = ? ORDER BY sort_key DESC, rowid", (show_id,))
+        return [_episode(row) for row in rows]
+
+    def episode(self, id: str) -> Episode | None:
+        rows = self._run("SELECT * FROM episodes WHERE id = ?", (id,))
+        return _episode(rows[0]) if rows else None
+
+    def toggle_pin(self, id: str) -> None:
+        self._run("UPDATE episodes SET pinned = NOT pinned, skipped = 0 WHERE id = ?", (id,))
+
+    def toggle_skip(self, id: str) -> None:
+        self._run("UPDATE episodes SET skipped = NOT skipped, pinned = 0 WHERE id = ?", (id,))
+
+    def set_episode_error(self, id: str, error: str | None) -> None:
+        self._run("UPDATE episodes SET error = ? WHERE id = ?", (error, id))
+
+    def save_progress(self, progress: Iterable[tuple[str, int, bool]]) -> None:
+        """Store (episode ID, position, finished). Finished never reverts."""
+        with self._lock, self._db:
+            self._db.executemany(
+                "UPDATE episodes SET position_s = ?, finished = finished OR ? WHERE id = ?",
+                [(position, finished, id) for id, position, finished in progress])
+
+    # Players and the files the app put on them
+
+    def remember_device(self, id: str) -> None:
+        self._run("INSERT OR IGNORE INTO devices VALUES (?)", (id,))
+
+    def devices(self) -> set[str]:
+        return {row["id"] for row in self._run("SELECT id FROM devices")}
+
+    def copies(self, device_id: str) -> dict[str, int]:
+        rows = self._run("SELECT path, size FROM copies WHERE device_id = ?", (device_id,))
+        return {row["path"]: row["size"] for row in rows}
+
+    def copied_paths(self) -> set[str]:
+        return {row["path"] for row in self._run("SELECT path FROM copies")}
+
+    def record_copy(self, device_id: str, path: str, size: int) -> None:
+        self._run("INSERT OR REPLACE INTO copies VALUES (?, ?, ?)", (device_id, path, size))
+
+    def forget_copy(self, device_id: str, path: str) -> None:
+        self._run("DELETE FROM copies WHERE device_id = ? AND path = ?", (device_id, path))
+
+    # Other
+
+    def get_meta(self, key: str) -> str | None:
+        rows = self._run("SELECT value FROM meta WHERE key = ?", (key,))
+        return rows[0]["value"] if rows else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self._run("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, value))
+
+
+def _episode(row: sqlite3.Row) -> Episode:
+    values = dict(row)
+    for key in ("pinned", "skipped", "finished"):
+        values[key] = bool(values[key])
+    return Episode(**values)
