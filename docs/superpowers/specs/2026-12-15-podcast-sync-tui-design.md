@@ -6,8 +6,8 @@ Status: awaiting user review
 ## Goal
 
 A terminal app on macOS that manages podcast subscriptions and syncs episodes
-to a standalone, Bluetooth-only podcast player built on a Pimoroni Pico LiPo 2
-XL W.
+to a standalone, Bluetooth-only podcast player built on a Raspberry Pi
+Pico 2 W.
 
 The project has two sub-projects:
 
@@ -25,13 +25,14 @@ The parts have been chosen but not tested.
 
 | Part | Role | Pins |
 |---|---|---|
-| Pimoroni Pico LiPo 2 XL W | RP2350B, 16 MB flash, 8 MB PSRAM, Bluetooth | |
+| Raspberry Pi Pico 2 W (already owned) | RP2350, 520 KB RAM, 4 MB flash, Bluetooth | |
 | Pico Display Pack 2.0 | 320x240 LCD, four buttons, RGB LED | GP6-8, GP12-20 |
-| Adafruit microSD breakout | Episode storage, on SPI1 | GP31 (TX), GP44 (RX), GP45 (CS), GP46 (SCK) |
+| Adafruit microSD breakout | Episode storage, on SPI1 | GP9 (CS), GP10 (SCK), GP11 (TX), GP28 (RX) |
 
 Audio goes only to Bluetooth headphones or speakers (A2DP source). There is no
-speaker or wired output. No battery has been chosen, so the player runs from USB
-power until one is added.
+speaker or wired output. Power comes from a USB power bank, so there is no
+battery gauge or power switch, and power can be lost at any moment. The firmware
+must save progress in a way that survives this.
 
 The LilyGO T-Embed considered first was rejected because the ESP32-S3 has no
 Bluetooth Classic.
