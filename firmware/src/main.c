@@ -42,6 +42,9 @@ static void print_help(void) {
            "forget 1 | all  forget paired headphones\n"
            "test            play a test sound\n"
            "play, pause, back, forward, start\n"
+           "episodes        list what is on the card\n"
+           "open 1          play an episode from that list\n"
+           "clip            play the built-in test\n"
            "repeat          turn repeating on or off\n"
            "volume 70       0 to 100 (70 is normal)\n"
            "key a [700]     press a, b, x, y, + or -, for so many ms\n"
@@ -62,6 +65,9 @@ static void run_command(char *line) {
     else if (IS("disconnect")) { headphones_disconnect(); app_stay_paused(); }
     else if (IS("forget") && argument && (number > 0 || strcmp(argument, "all") == 0)) headphones_forget(number);
     else if (IS("test")) app_chime();
+    else if (IS("episodes")) app_print_episodes();
+    else if (IS("open")) app_open(number);
+    else if (IS("clip")) app_play_clip();
     else if (IS("play")) app_play(true);
     else if (IS("pause")) app_play(false);
     else if (IS("back")) app_skip(-ui_setting(SET_SKIP_BACK) * 1000);

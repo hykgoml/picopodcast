@@ -322,7 +322,7 @@ class PodsyncApp(App):
         status = self.status()
         if status is None:
             return "The player has not reported yet"
-        return ", ".join(h.name + (" (working)" if h.working else " (could not connect last time)")
+        return ", ".join(h.name + ("" if h.working else " (needs pairing again)")
                          for h in status.headphones) or "None paired"
 
     def request_text(self, name: str) -> str:

@@ -19,6 +19,7 @@ typedef struct {
 void headphones_start(const headphones_callbacks_t *callbacks);
 void headphones_sound(bool on); // whether there is sound to send
 
+bool headphones_ready(void); // Bluetooth has started, so the rest can be used
 bool headphones_connected(void);
 
 typedef enum {
@@ -28,6 +29,7 @@ headphones_state_t headphones_state(void);
 int headphones_paired_count(void);
 const char *headphones_paired_name(int index); // these count from 0
 bool headphones_paired_connected(int index);
+bool headphones_paired_working(int index); // false if it must be paired again
 int headphones_found_count(void);
 const char *headphones_found_name(int index);
 int headphones_found_signal(int index); // dBm

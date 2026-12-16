@@ -685,6 +685,7 @@ static bool off(void) {
     return !radio_on;
 }
 
+bool headphones_ready(void) { return radio_on; }
 bool headphones_connected(void) { return state == CONNECTED; }
 
 headphones_state_t headphones_state(void) {
@@ -704,6 +705,9 @@ int headphones_paired_count(void) { return (int)known.count; }
 const char *headphones_paired_name(int i) { return (uint32_t)i < known.count ? name_of(known.devices[i].addr) : ""; }
 bool headphones_paired_connected(int i) {
     return (uint32_t)i < known.count && state == CONNECTED && bd_addr_cmp(known.devices[i].addr, peer) == 0;
+}
+bool headphones_paired_working(int i) {
+    return (uint32_t)i < known.count && !(rejected && bd_addr_cmp(known.devices[i].addr, rejected_addr) == 0);
 }
 int headphones_found_count(void) { return found_count; }
 const char *headphones_found_name(int i) {

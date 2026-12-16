@@ -143,7 +143,7 @@ async def test_settings_and_pairing(app, root):
         (root / "podcasts/player.json").write_text(json.dumps({"version": 1, "handled": {"pair_headphones": 1},
             "headphones": [{"name": "EarFun [x]\x1b", "working": True}, {"name": "Old", "working": False}, 5]}))
         app.check_player()
-        await until(pilot, lambda: "EarFun [x] (working), Old (could not connect last time)" in settings_text(app))
+        await until(pilot, lambda: "EarFun [x], Old (needs pairing again)" in settings_text(app))
         assert "waiting" not in settings_text(app)
 
 

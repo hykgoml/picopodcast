@@ -15,6 +15,9 @@ void app_skip(int32_t ms);
 void app_start_over(void);
 void app_set_volume(int percent);
 bool app_toggle_repeat(void);
+void app_open(int number); // an episode, as app_print_episodes numbers them
+void app_play_clip(void);  // the built-in test
+void app_print_episodes(void);
 void app_chime(void);
 void app_stay_paused(void); // do not carry on by itself at the next connection
 void app_print_status(void);

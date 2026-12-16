@@ -27,13 +27,13 @@ def run(*command) -> str:
     return done.stdout
 
 
-def build() -> Path:
-    tool = work / "tool"
+def build(name: str, *sources: str) -> Path:
+    tool = work / name
     fat = ROOT / "third_party/fatfs"
     run("cc", "-std=c11", "-g", "-O1", "-Wall", "-Wextra", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-        f"-I{ROOT / 'src'}", "-isystem", fat, "-isystem", ROOT / "third_party",
+        f"-I{ROOT / 'src'}", f"-I{ROOT / 'tests'}", "-isystem", fat, "-isystem", ROOT / "third_party",
         *(ROOT / "src" / f for f in ("sd.c", "disk.c", "json.c", "card.c", "decoder.c")),
-        *(ROOT / "tests" / f for f in ("fake_card.c", "card_tool.c")), fat / "ff.c", fat / "ffunicode.c", "-o", tool)
+        *(ROOT / f for f in ("tests/fake_card.c", *sources)), fat / "ff.c", fat / "ffunicode.c", "-o", tool)
     return tool
 
 
@@ -92,7 +92,8 @@ def copy(image: Path, name: str) -> Path:
     return Path(shutil.copyfile(image, work / name))
 
 
-tool = build()
+tool = build("tool", "tests/card_tool.c")
+whole = build("whole", "tests/app_tool.c", "src/app.c", "src/ui.c", "src/gfx.c", "src/font_data.c")
 
 
 def player(image: Path, *words) -> str:
@@ -261,6 +262,137 @@ def test_many_episodes() -> None:
             for e in range(10)]} for s in range(150)])
     out = player(image, "load", "show")
     assert "state ready\nshows 100\nepisodes 1000\ncut 1" in out, out[:200]
+
+
+# The whole player. Clips last 54 s; the first show has two episodes.
+
+LIST = [{"id": "a" * 16, "title": "One", "episodes": [episode(IDS[0], "First", "One/a.mp3"),
+                                                      episode(IDS[1], "Second", "One/b.mp3"),
+                                                      episode(IDS[2], "Third", "One/c.mp3")]},
+        {"id": "b" * 16, "title": "Two", "episodes": [episode(IDS[3], "Other", "Two/d.mp3")]}]
+EASY = {"skip_back_s": 15, "skip_forward_s": 30, "max_volume": 80, "brightness": 75, "screen_timeout_s": 30,
+        "autoplay": True, "sleep_timer_min": 0}
+
+
+def easy(name: str, requests=(0, 0, 0), **settings) -> Path:
+    image = copy(base, name)
+    with mounted(image) as root:
+        fill(root, clip, LIST)
+        send(root, requests, **settings)
+    return image
+
+
+def send(root: Path, requests=(0, 0, 0), **settings) -> None:
+    Card(root).write_settings({"settings": EASY | settings, "requests": dict(
+        zip(("pair_headphones", "forget_headphones", "clear_progress"), requests, strict=True))})
+
+
+def use(image: Path, *words) -> list[str]:
+    out = run(whole, image, *words)
+    return [line.split(" ", 1)[1] for line in out.splitlines() if line.startswith(("now ", "extra "))]
+
+
+def test_play_and_carry_on_after_losing_power() -> None:
+    image = easy("play.img")
+    said = use(image, "wait", 2000, "now", "press", "YAAA", "wait", 10000, "now", "press", "A", "wait", 500, "now")
+    assert said[0] == "-|-|paused|0 of 0|vol 70|ready"
+    assert re.match(r"One\|First\|playing\|(9|10) of 54\|", said[1]), said
+    paused = said[2].split("|")[3]
+    said = use(image, "wait", 2000, "now", "press", "A", "press", "A", "wait", 5000, "now")
+    assert said[0] == f"One|First|paused|{paused}|vol 70|ready", said  # exactly where it was paused
+    assert "playing" in said[1]
+    # Power lost while playing costs at most half a minute
+    said = use(image, "wait", 2000, "now", "press", "AA", "wait", 34000, "now")
+    playing_at = int(said[1].split("|")[3].split()[0])
+    again = int(use(image, "wait", 2000, "now")[0].split("|")[3].split()[0])
+    assert 0 <= playing_at - again <= 30 and again > int(paused.split()[0]), (playing_at, again)
+
+
+def test_finishing_and_autoplay() -> None:
+    image = easy("auto.img")
+    said = use(image, "wait", 2000, "press", "YAAA", "press", "X", "wait", 30000, "now", "wait", 1000)
+    assert said[0].startswith("One|Second|playing|"), said
+    with mounted(image) as root:
+        assert (IDS[0], 0, True) in Card(root).progress()[0]
+        send(root, autoplay=False)
+    said = use(image, "wait", 2000, "now", "press", "AA", "press", "XX", "wait", 5000, "now", "wait", 500)
+    assert said[0].startswith("One|Second|paused|") and said[1].startswith("One|Second|paused|0 of 54"), said
+    with mounted(image) as root:
+        assert [e[2] for e in sorted(Card(root).progress()[0]) if e[0] in IDS[:2]] == [True, True]
+        send(root, autoplay=True)
+    # The last one in a show stops there
+    said = use(image, "wait", 2000, "press", "YA", "press", "A", "press", "YY", "press", "A", "press", "XX",
+               "wait", 5000, "now")
+    assert said[0].startswith("One|Third|paused|0 of 54"), said
+
+
+def test_switching_keeps_both_places() -> None:
+    image = easy("switch.img")
+    use(image, "wait", 2000, "press", "YAAA", "wait", 8000, "press", "BBY", "press", "AA", "wait", 6000, "now",
+        "press", "A", "wait", 500)
+    with mounted(image) as root:
+        places = {id: position for id, position, _ in Card(root).progress()[0]}
+        assert 7 <= places[IDS[0]] <= 9 and 5 <= places[IDS[3]] <= 7, places
+
+
+def test_settings_from_both_sides() -> None:
+    image = easy("settings.img", skip_back_s=30)
+    assert "back 30 max 80" in use(image, "wait", 2000, "extra")[0]
+    said = use(image, "wait", 2000, "setting", 0, 60, "press", "--", "wait", 3000, "now")
+    assert "vol 60" in said[0]
+    said = use(image, "wait", 2000, "now", "extra")
+    assert "vol 60" in said[0] and "back 60 max 80" in said[1], said  # the player's own choice is kept
+    with mounted(image) as root:
+        assert [h.name for h in Card(root).status().headphones] == ["EarFun Free 2S"]
+        send(root, skip_back_s=10, max_volume=50)
+    said = use(image, "wait", 4000, "now", "extra")
+    assert "vol 50" in said[0] and "back 10 max 50" in said[1], said  # a newer choice on the Mac wins
+
+
+def test_requests_are_done_once() -> None:
+    image = easy("requests.img", (1, 0, 0))
+    assert "forgotten 0 searches 1 flash 1 0 0 written 1" in use(image, "wait", 5000, "extra")[0]
+    with mounted(image) as root:
+        assert Card(root).status().handled["pair_headphones"] == 1
+    assert "searches 0 flash 1 0 0 written 0" in use(image, "flash", 1, 0, 0, "wait", 5000, "extra")[0]
+    with mounted(image) as root:
+        send(root, (1, 1, 1))
+    assert "forgotten 1 searches 1 flash 1 1 1" in use(image, "flash", 1, 0, 0, "wait", 5000, "extra")[0]
+    assert "forgotten 0 searches 0" in use(image, "flash", 1, 1, 1, "wait", 5000, "extra")[0]
+    assert "searches 1" in use(image, "flash", 1, 1, 1, "unpaired", "wait", 5000, "extra")[0]  # nothing paired
+
+
+def test_card_out_and_back_while_playing() -> None:
+    image = easy("out.img")
+    said = use(image, "wait", 2000, "press", "YAAA", "wait", 8000, "pull", "wait", 4000, "now", "insert", "wait", 4000,
+               "now", "press", "AA", "wait", 1000, "now")
+    assert said[0] == "-|-|paused|0 of 0|vol 70|No card", said
+    assert re.match(r"One\|First\|paused\|(8|9) of 54", said[1]) and "playing" in said[2], said
+    assert use(image, "pull", "wait", 4000, "now", "insert", "wait", 4000, "now")[1].endswith("ready")
+
+
+def test_missing_episode_does_not_stop_the_rest() -> None:
+    image = easy("missing.img")
+    with mounted(image) as root:
+        (root / "podcasts/One/a.mp3").unlink()
+        (root / "podcasts/One/b.mp3").write_bytes(b"not sound" * 5000)
+    said = use(image, "wait", 2000, "press", "YAAA", "wait", 2000, "now", "press", "YAAYA", "wait", 2000,
+               "now", "press", "YAAYYA", "wait", 2000, "now")
+    assert said[0].startswith("-|") and said[1].startswith("-|") and said[2].startswith("One|Third|playing"), said
+
+
+def test_earbuds_lost_and_back() -> None:
+    said = use(easy("buds.img"), "wait", 2000, "press", "YAAA", "wait", 4000, "off", "wait", 5000, "now", "on", "wait", 1000,
+               "now")
+    assert "paused|4 of" in said[0] and "playing|5 of" in said[1], said
+
+
+def test_idle_player_leaves_the_card_alone() -> None:
+    image = easy("idle.img")
+    use(image, "wait", 5000)
+    assert "cardwrites 0" not in (first := use(image, "wait", 5000, "extra")[0])
+    assert re.search(r"cardwrites (\d+)", use(image, "wait", 60000, "extra")[0])[1] == \
+        re.search(r"cardwrites (\d+)", first)[1]
 
 
 for name, test in list(globals().items()):

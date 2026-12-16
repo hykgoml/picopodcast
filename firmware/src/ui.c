@@ -114,7 +114,8 @@ static row_t get_row(screen_t s, int i) {
     case HOME: {
         static const char *const names[] = {"Continue", "Podcasts", "Earbuds", "Settings"};
         TITLE("%s", names[i]);
-        if (i == 1) TAIL("%d", host->show_count());
+        if (i == 1 && host->card_note()) TAIL("%s", strlen(host->card_note()) <= 8 ? host->card_note() : "None");
+        else if (i == 1) TAIL("%d", host->show_count());
         break;
     }
     case SHOWS:
@@ -342,7 +343,8 @@ static void draw(void) {
         break;
     }
     draw_rows(screen);
-    if (count == 0 && screen != PAIRING) gfx_text(160, 104, "Nothing here yet", DIM, CENTER, 310);
+    const char *note = host->card_note();
+    if (count == 0 && screen != PAIRING) gfx_text(160, 104, note ? note : "Nothing here yet", DIM, CENTER, 310);
 }
 
 // Moving around
@@ -535,6 +537,8 @@ static uint32_t fingerprint(void) {
     ADD(host->earbuds_state());
     ADD(host->paired_count());
     ADD(host->found_count());
+    ADD(host->show_count());
+    for (const char *c = host->card_note(); c && *c; c++) ADD(*c);
     ADD(now < message_until);
     if (screen == PLAYING) {
         ADD(p.playing);
@@ -582,6 +586,27 @@ void ui_start(const ui_host_t *with, uint32_t at) {
     screen = HOME;
     show = 0;
     awake = dirty = true;
+}
+
+void ui_library_changed(void) {
+    show = 0;
+    selected[SHOWS] = first[SHOWS] = selected[EPISODES] = first[EPISODES] = 0;
+    if (screen == SHOWS || screen == EPISODES || screen == PLAYING) go(HOME, 0);
+    dirty = true;
+}
+
+void ui_say(const char *text) {
+    say(text);
+    dirty = true;
+}
+
+void ui_pair(void) {
+    awake = true;
+    last_press = now;
+    was_pairing = false;
+    host->search();
+    go(PAIRING, 0);
+    dirty = true;
 }
 
 bool ui_awake(void) { return awake; }

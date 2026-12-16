@@ -47,6 +47,13 @@ static int next_byte(void *context) {
     return r->buffer[r->used++];
 }
 
+static void copy_key(char *to, size_t size) { // json.text is reused by the value
+    size_t length = strlen(json.text);
+    if (length >= size) length = size - 1;
+    memcpy(to, json.text, length);
+    to[length] = 0;
+}
+
 typedef enum { READ_OK, READ_ABSENT, READ_DAMAGED, READ_VERSION, READ_FAILED } read_t;
 
 // Reads an object, calling each for every key but "version". The key is in json.text and
@@ -63,7 +70,7 @@ static read_t read_json(const char *path, bool (*each)(const char *key)) {
     if (json_next(&json) == JSON_OBJECT) {
         while (json_key(&json, &kind)) {
             char key[32];
-            snprintf(key, sizeof key, "%s", json.text);
+            copy_key(key, sizeof key);
             if (strcmp(key, "version") == 0) {
                 if (json_next(&json) != JSON_NUMBER) break;
                 version = json.number;
@@ -116,7 +123,7 @@ static bool read_episode(void) {
     bool titled = false, fits = card.episode_count < CARD_EPISODES && !card.cut_short;
     while (json_key(&json, &kind)) {
         char key[16];
-        snprintf(key, sizeof key, "%s", json.text);
+        copy_key(key, sizeof key);
         kind = json_next(&json);
         if (kind == JSON_STRING && strcmp(key, "id") == 0) {
             parse_id(json.text, &e.id);
@@ -150,7 +157,7 @@ static bool read_show(void) {
     json_kind_t kind;
     while (json_key(&json, &kind)) {
         char key[16];
-        snprintf(key, sizeof key, "%s", json.text);
+        copy_key(key, sizeof key);
         kind = json_next(&json);
         if (kind == JSON_STRING && strcmp(key, "title") == 0) {
             if (!titled && !keep_text(json.text, &show.title)) card.cut_short = true;

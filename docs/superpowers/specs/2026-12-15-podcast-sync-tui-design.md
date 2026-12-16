@@ -182,11 +182,19 @@ episodes newest first:
 {
   "version": 1,
   "cleared": 0,
+  "current": "fedcba9876543210",
   "episodes": {
     "fedcba9876543210": {"position_s": 845, "finished": false}
   }
 }
 ```
+
+`current` is the episode played last, and may be absent. The app ignores it.
+
+The player writes `progress.new`, removes `progress.json`, then renames the new file.
+If `progress.json` is absent or, on the player, damaged, `progress.new` is read instead,
+so losing power at any moment keeps the old or the new places. `player.json` is
+written the same way, through `player.new`.
 
 It has no timestamps because the player has no reliable clock. The player
 plays only files listed in `library.json` and ignores all others.
@@ -218,12 +226,20 @@ when it sees a different one, and then reports it. A new player starts at 0.
 {
   "version": 1,
   "headphones": [{"name": "EarFun Free 2S", "working": true}],
-  "handled": {"pair_headphones": 0, "forget_headphones": 0, "clear_progress": 0}
+  "handled": {"pair_headphones": 0, "forget_headphones": 0, "clear_progress": 0},
+  "settings": {"skip_back_s": 15},
+  "settings_seen": {"skip_back_s": 15},
+  "volume": 70
 }
 ```
 
-Headphones are listed most recently used first. `working` is whether the last
-connection attempt succeeded. No Bluetooth addresses or keys are written.
+`settings` holds every setting as the player last used it, and `settings_seen` what
+`settings.json` said at that time (both shortened above). A setting that has since
+changed in `settings.json` wins; otherwise the player keeps its own. The app ignores
+these two and `volume`.
+
+Headphones are listed most recently used first. `working` is false if they must be
+paired again. No Bluetooth addresses or keys are written.
 
 ### Headphones: requirements for the firmware
 

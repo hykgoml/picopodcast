@@ -21,6 +21,7 @@ static int paired = 1, found;
 static uint32_t timer;
 int fake_skips, fake_changes, fake_forgotten = -2;
 
+static const char *card_note(void) { return NULL; }
 static int show_count(void) { return COUNT(shows); }
 static const char *show_title(int i) { return shows[i]; }
 static int episode_count(int i) { return i == 3 ? 2 : i == COUNT(shows) - 1 ? 0 : 3; }
@@ -67,7 +68,7 @@ static const char *test_sound(void) { return state == EARBUDS_CONNECTED ? "Playi
 static void setting_changed(ui_setting_t setting) { (void)setting; fake_changes++; }
 
 static const ui_host_t host = {
-    show_count, show_title, episode_count, episode, playing, play, toggle, skip, set_volume,
+    card_note, show_count, show_title, episode_count, episode, playing, play, toggle, skip, set_volume,
     earbuds_state, paired_count, paired_name, paired_connected, connect, disconnect, forget,
     search, stop_search, found_count, found_name, found_signal, pair, test_sound, setting_changed};
 

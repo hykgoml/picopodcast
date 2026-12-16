@@ -1,0 +1,189 @@
+// The whole player except its hardware: real screens, logic and card code, a pretend
+// card and earbuds, and one core doing the work of two. tests/test_card.py runs it.
+#include <assert.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "app.h"
+#include "card.h"
+#include "fake_card.h"
+#include "platform.h"
+#include "player.h"
+
+const uint8_t clip_start[1], clip_end[1];
+
+// The Pico
+
+static uint32_t clock_now = 1000;
+uint32_t platform_ms(void) { return clock_now; }
+static uint32_t flash[8];
+static int flash_size, flash_writes;
+bool platform_load(uint32_t tag, void *to, int size) {
+    (void)tag;
+    if (size != flash_size) return false;
+    memcpy(to, flash, (size_t)size);
+    return true;
+}
+void platform_save(uint32_t tag, const void *from, int size) {
+    (void)tag;
+    memcpy(flash, from, (size_t)size);
+    flash_size = size;
+    flash_writes++;
+}
+
+// The second core: does its task when time passes
+
+static decoder_t decoder;
+static source_t source, (*opener)(int);
+static int (*job)(void);
+static int which, result;
+static uint32_t start, base, taken;
+static bool busy, playable, failed, ended;
+static int16_t pcm[DECODER_MAX_SAMPLES];
+static int have, used;
+
+static size_t read_source(void *context, uint32_t offset, uint8_t *to, size_t len) {
+    size_t got = source.read(source.context, offset, to, len);
+    (void)context;
+    if (!got) failed = true;
+    return got;
+}
+void player_start(void) {}
+bool player_busy(void) { return busy; }
+int player_job_result(void) { return result; }
+static void seek(uint32_t ms) {
+    base = ms;
+    taken = 0;
+    have = used = 0;
+    ended = false;
+}
+bool player_open(source_t (*open)(int), int index, uint32_t ms) {
+    if (busy) return false;
+    opener = open, job = NULL, which = index, start = ms, busy = true;
+    seek(ms);
+    return true;
+}
+bool player_job(int (*what)(void)) {
+    if (busy) return false;
+    job = what, busy = true;
+    return true;
+}
+static void second_core(void) {
+    if (!busy) return;
+    if (job) {
+        result = job();
+    } else {
+        failed = false;
+        source = opener(which);
+        playable = source.size && decoder_open(&decoder, read_source, NULL, source.size);
+        if (playable) decoder_seek(&decoder, start);
+        else failed = true;
+    }
+    busy = false;
+}
+int player_read(int16_t *out, int samples) {
+    memset(out, 0, (size_t)samples * 2);
+    if (!playable || (busy && !job)) return 0;
+    int done = 0;
+    while (done < samples && !ended) {
+        if (used == have) {
+            have = decoder_next(&decoder, pcm);
+            used = 0;
+            if (!have) ended = true;
+        } else out[done++] = pcm[used++];
+    }
+    taken += (uint32_t)done;
+    return done;
+}
+void player_seek(uint32_t ms) {
+    seek(ms);
+    if (playable) decoder_seek(&decoder, ms);
+}
+bool player_ended(void) { return ended && !(busy && !job); }
+bool player_failed(void) { return failed && !(busy && !job); }
+uint32_t player_position_ms(void) { return base + (uint32_t)((uint64_t)taken * 1000 / SAMPLE_RATE); }
+uint32_t player_duration_ms(void) { return playable && !(busy && !job) ? decoder_duration_ms(&decoder) : 0; }
+player_stats_t player_stats(void) { return (player_stats_t){0}; }
+
+// The earbuds
+
+static int paired = 1, forgotten, searches;
+static bool connected = true, searching;
+bool headphones_ready(void) { return clock_now > 1500; }
+bool headphones_connected(void) { return connected; }
+void headphones_sound(bool on) { (void)on; }
+headphones_state_t headphones_state(void) { return searching ? HEADPHONES_SEARCHING : connected ? HEADPHONES_CONNECTED : HEADPHONES_OFF; }
+int headphones_paired_count(void) { return paired; }
+const char *headphones_paired_name(int i) { (void)i; return "EarFun Free 2S"; }
+bool headphones_paired_connected(int i) { (void)i; return connected; }
+bool headphones_paired_working(int i) { (void)i; return true; }
+int headphones_found_count(void) { return 0; }
+const char *headphones_found_name(int i) { (void)i; return ""; }
+int headphones_found_signal(int i) { (void)i; return 0; }
+void headphones_find(void) { searching = true; connected = false; searches++; }
+void headphones_pair(int i) { (void)i; }
+void headphones_connect(int i) { (void)i; }
+void headphones_disconnect(void) { searching = connected = false; }
+void headphones_forget(int i) { assert(i == 0); paired = 0; connected = false; forgotten++; }
+void headphones_print_status(void) {}
+
+static void wait_ms(uint32_t ms) {
+    static int16_t sound[882];
+    for (uint32_t i = 0; i < ms; i += 20) {
+        clock_now += 20;
+        app_tick();
+        ui_update(clock_now);
+        if (connected) app_headphones.audio(sound, 882);
+        second_core();
+    }
+}
+
+static void press(const char *keys) {
+    for (; *keys; keys++) {
+        ui_key_t key = (ui_key_t)(strchr("ABXY+-", *keys) - "ABXY+-");
+        ui_key(key, true, clock_now);
+        wait_ms(60);
+        ui_key(key, false, clock_now);
+        wait_ms(60);
+    }
+}
+
+int main(int count, char **words) {
+    fake_open(words[1]);
+    app_init();
+    ui_start(&app_screens, clock_now);
+    for (int i = 2; i < count; i++) {
+        const char *word = words[i];
+        if (!strcmp(word, "wait")) wait_ms((uint32_t)atoi(words[++i]));
+        else if (!strcmp(word, "press")) press(words[++i]);
+        else if (!strcmp(word, "flash")) { // what an earlier run handled
+            for (int k = 0; k < 3; k++) flash[k] = (uint32_t)atoi(words[++i]);
+            flash_size = 12;
+        }
+        else if (!strcmp(word, "unpaired")) paired = 0, connected = false;
+        else if (!strcmp(word, "off")) { connected = false; app_headphones.connected(false, false); }
+        else if (!strcmp(word, "on")) { connected = true; app_headphones.connected(true, false); }
+        else if (!strcmp(word, "pull")) fake.present = false;
+        else if (!strcmp(word, "insert")) { fake.present = true; fake_power(); }
+        else if (!strcmp(word, "setting")) { // number, value
+            int which_setting = atoi(words[++i]);
+            ui_load_setting((ui_setting_t)which_setting, atoi(words[++i]));
+            app_screens.setting_changed((ui_setting_t)which_setting);
+        }
+        else if (!strcmp(word, "now")) {
+            ui_playing_t p = app_screens.playing();
+            const char *note = app_screens.card_note();
+            printf("now %s|%s|%s|%" PRIu32 " of %" PRIu32 "|vol %d|%s\n",
+                   p.loaded ? app_screens.show_title(p.show) : "-",
+                   p.loaded ? app_screens.episode(p.show, p.episode).title : "-", p.playing ? "playing" : "paused",
+                   p.position_ms / 1000, p.length_ms / 1000, p.volume, note ? note : "ready");
+        }
+        else if (!strcmp(word, "extra"))
+            printf("extra forgotten %d searches %d flash %" PRIu32 " %" PRIu32 " %" PRIu32 " written %d cardwrites %" PRIu32
+                   " back %d max %d\n", forgotten, searches, flash[0], flash[1], flash[2], flash_writes, fake.writes,
+                   ui_setting(SET_SKIP_BACK), ui_setting(SET_MAX_VOLUME));
+        else { printf("? %s\n", word); return 1; }
+    }
+    return 0;
+}

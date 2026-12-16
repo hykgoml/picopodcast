@@ -29,6 +29,7 @@ typedef enum {
 // What the screens need from the rest of the player. Actions that can fail return
 // a short message to show, or NULL.
 typedef struct {
+    const char *(*card_note)(void); // why there are no podcasts, or NULL
     int (*show_count)(void);
     const char *(*show_title)(int show);
     int (*episode_count)(int show);
@@ -62,6 +63,9 @@ void ui_start(const ui_host_t *host, uint32_t now_ms);
 void ui_key(ui_key_t key, bool down, uint32_t now_ms);
 // Call often. Returns true if the picture in gfx_screen changed.
 bool ui_update(uint32_t now_ms);
+void ui_library_changed(void); // what the lists show was replaced
+void ui_say(const char *text); // shows a short message
+void ui_pair(void);            // opens pairing and starts searching
 bool ui_awake(void); // whether the screen should be lit
 
 int ui_setting(ui_setting_t setting);
