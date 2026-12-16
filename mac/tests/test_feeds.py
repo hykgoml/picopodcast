@@ -1,3 +1,5 @@
+import time
+
 import httpx
 import pytest
 
@@ -93,3 +95,19 @@ def test_invalid_addresses(text):
     ("3120", 3120), ("52:00", 3120), ("1:00:00", 3600), ("", None), (None, None), ("abc", None), ("0", None)])
 def test_seconds(text, expected):
     assert feeds._seconds(text) == expected
+
+
+def test_dates_are_local(monkeypatch):
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        late = RSS.replace(b"Mon, 14 Dec 2026 10:00", b"Tue, 15 Dec 2026 03:00")
+        assert feeds.parse(late).items[0].published == "2026-12-14"
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_control_characters_are_removed():
+    assert feeds.clean("a\x1b[31mb\n c", "x") == "a [31mb c"
+    assert feeds.clean(None, "x") == "x"

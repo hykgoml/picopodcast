@@ -5,6 +5,7 @@ Error messages never contain URLs, because private feeds keep tokens in them.
 
 import calendar
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,6 +44,12 @@ class SearchResult:
     title: str
     author: str
     feed_url: str
+
+
+def clean(text: str | None, fallback: str) -> str:
+    """One line of text without control characters, which could disturb a terminal."""
+    text = "".join(" " if unicodedata.category(c) == "Cc" else c for c in text or "")
+    return " ".join(text.split()) or fallback
 
 
 def normalize_url(text: str) -> str:
@@ -98,8 +105,7 @@ def parse(content: bytes, etag: str | None = None, modified: str | None = None) 
     if not data.version:
         raise FeedError("This address is not a podcast feed")
     items = [item for entry in data.entries if (item := _item(entry))]
-    title = " ".join((data.feed.get("title") or "Untitled podcast").split())
-    return Feed(title, items, etag, modified)
+    return Feed(clean(data.feed.get("title"), "Untitled podcast"), items, etag, modified)
 
 
 def _item(entry) -> FeedItem | None:
@@ -107,14 +113,23 @@ def _item(entry) -> FeedItem | None:
     if not url:
         return None
     when = entry.get("published_parsed") or entry.get("updated_parsed")
+    sort_key = calendar.timegm(when) if when else 0
     return FeedItem(
         identity=entry.get("id") or url,
-        title=" ".join((entry.get("title") or "Untitled episode").split()),
+        title=clean(entry.get("title"), "Untitled episode"),
         url=url,
-        published=time.strftime("%Y-%m-%d", when) if when else None,
-        sort_key=calendar.timegm(when) if when else 0,
+        published=local_date(sort_key) if when else None,
+        sort_key=sort_key,
         duration_s=_seconds(entry.get("itunes_duration")),
     )
+
+
+def local_date(timestamp: int) -> str | None:
+    """The date here, so an evening release is not shown as tomorrow's."""
+    try:
+        return time.strftime("%Y-%m-%d", time.localtime(timestamp))
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def _is_audio(enclosure) -> bool:
@@ -142,7 +157,7 @@ def search(client: httpx.Client, term: str) -> list[SearchResult]:
         found = response.json()["results"]
     except (ValueError, KeyError, TypeError):
         raise FeedError("The podcast directory sent an unreadable reply") from None
-    return [SearchResult(r.get("collectionName", "Untitled"), r.get("artistName", ""), r["feedUrl"])
+    return [SearchResult(clean(r.get("collectionName"), "Untitled"), clean(r.get("artistName"), ""), r["feedUrl"])
             for r in found if r.get("feedUrl")]
 
 

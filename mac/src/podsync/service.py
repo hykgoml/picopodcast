@@ -89,13 +89,22 @@ class Service:
         """Episodes of a show that were last known to be on a player."""
         return sync.on_player(self.library.copied_paths(), [(show, e) for e in episodes])
 
+    def chosen(self, show: Show, episodes: list[Episode]) -> set[str]:
+        return {e.id for e in choose(episodes, show.keep, self.on_player(show, episodes))}
+
     def desired(self) -> list[tuple[Show, Episode]]:
         wanted = []
         for show in self.library.shows():
             episodes = self.library.episodes(show.id)
-            chosen = choose(episodes, show.keep, self.on_player(show, episodes))
-            wanted += [(show, episode) for episode in chosen]
+            chosen = self.chosen(show, episodes)
+            wanted += [(show, episode) for episode in episodes if episode.id in chosen]
         return wanted
+
+    def pending(self) -> tuple[int, int]:
+        """How many episodes the next sync would add and remove, as last known."""
+        wanted, paths = self.desired(), self.library.copied_paths()
+        present = sync.on_player(paths, wanted)
+        return len(wanted) - len(present), max(0, len(paths) - len(present))
 
     # The player
 
