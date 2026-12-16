@@ -1,0 +1,206 @@
+"""User-level operations. Blocking; the interface runs them in worker threads."""
+
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+
+from . import audio, feeds, sync, volumes
+from .audio import AudioError, Stopped
+from .card import Card, CardError
+from .feeds import FeedError
+from .library import Library
+from .models import Episode, Show
+from .selection import choose
+
+Report = Callable[[str], None]
+DOWNLOADS = 2
+
+
+def make_client() -> httpx.Client:
+    return httpx.Client(follow_redirects=True, timeout=30, headers={"User-Agent": "podsync/0.1"})
+
+
+class Service:
+    def __init__(self, library: Library, client: httpx.Client, cache: Path,
+                 player_path: Path | None = None):
+        self.library = library
+        self.client = client
+        self.cache = cache
+        self.player_path = player_path
+        self.stop = threading.Event()
+        if player_path:
+            self.library.remember_device(Card(player_path).set_up())
+
+    # Subscriptions
+
+    def subscribe(self, url: str) -> Show:
+        url = feeds.normalize_url(url)
+        feed = feeds.fetch(self.client, url)
+        assert feed is not None  # no validators were sent, so never "unchanged"
+        return self.library.save_feed(url, feed)
+
+    def import_opml(self, path: Path, report: Report) -> tuple[int, int]:
+        """Subscribe to every feed in a file. Returns (added, failed)."""
+        urls = feeds.read_opml(path)
+        added = 0
+        for number, url in enumerate(urls, 1):
+            if self.stop.is_set():
+                raise Stopped
+            report(f"Adding feed {number} of {len(urls)}")
+            try:
+                self.subscribe(url)
+                added += 1
+            except FeedError:
+                pass
+        return added, len(urls) - added
+
+    def search(self, term: str) -> list[feeds.SearchResult]:
+        return feeds.search(self.client, term)
+
+    def refresh(self, report: Report) -> int:
+        """Update every show. Returns how many failed."""
+        failed = 0
+        shows = self.library.shows()
+        for number, show in enumerate(shows, 1):
+            if self.stop.is_set():
+                raise Stopped
+            report(f"Refreshing {number} of {len(shows)}: {show.title}")
+            try:
+                feed = feeds.fetch(self.client, show.feed_url, show.etag, show.modified)
+                if self.library.show(show.id) is None:
+                    continue  # unsubscribed meanwhile
+                if feed:
+                    self.library.save_feed(show.feed_url, feed)
+                else:
+                    self.library.set_show_error(show.id, None)
+            except FeedError as error:
+                self.library.set_show_error(show.id, str(error))
+                failed += 1
+        self.library.set_meta("refreshed", datetime.now().strftime("%Y-%m-%d %H:%M"))
+        return failed
+
+    # Selection
+
+    def on_player(self, show: Show, episodes: list[Episode]) -> set[str]:
+        """Episodes of a show that were last known to be on a player."""
+        return sync.on_player(self.library.copied_paths(), [(show, e) for e in episodes])
+
+    def desired(self) -> list[tuple[Show, Episode]]:
+        wanted = []
+        for show in self.library.shows():
+            episodes = self.library.episodes(show.id)
+            chosen = choose(episodes, show.keep, self.on_player(show, episodes))
+            wanted += [(show, episode) for episode in chosen]
+        return wanted
+
+    # The player
+
+    def player(self) -> Card | None:
+        if self.player_path:
+            return Card(self.player_path) if self.player_path.is_dir() else None
+        return volumes.find_player(self.library.devices())
+
+    def inspect(self, volume: volumes.Volume) -> int:
+        """Check a volume can be a player. Returns how many episodes it already holds."""
+        if not volume.is_fat32:
+            raise CardError(f"{volume.name} is {volume.filesystem}. The player needs FAT32. "
+                            "Reformatting a card erases it, so this app will not do that for you.")
+        card = Card(volume.path)
+        card.device_id()  # refuses damaged or newer cards
+        return len(card.scan())
+
+    def adopt(self, root: Path) -> None:
+        """Set up a card, taking over any episodes already on it."""
+        try:
+            card = Card(root)
+            id = card.set_up()
+            known = self.library.copies(id)
+            for path, size in card.scan().items():
+                if path not in known:
+                    self.library.record_copy(id, path, size)
+            self.library.remember_device(id)
+        except OSError as error:
+            raise CardError(f"Could not write to the card: {error.strerror}") from None
+
+    # Sync
+
+    def prepare(self, report: Report) -> tuple[Card, sync.Plan, str | None] | None:
+        """Download what is needed and plan the sync.
+
+        Returns the player, the plan and any warning, or None if no player is
+        connected. In that case the downloads are done and ready for later.
+        """
+        warning = None
+        card = self.player()
+        if card:
+            warning = self._load_progress(card)
+        errors = self._download(card, report)
+        if card is None:
+            card = self.player()
+            if card is None:
+                return None
+            # Progress can change what is wanted, so check again.
+            warning = self._load_progress(card)
+            errors = self._download(card, report)
+        desired = self.desired()
+        audio.prune_cache(self.cache, {episode.id for _, episode in desired})
+        device_id = card.device_id()
+        if device_id is None:
+            raise CardError("The player was disconnected")
+        return card, sync.build_plan(self.library, card, device_id, desired, self.cache, errors), warning
+
+    def _load_progress(self, card: Card) -> str | None:
+        entries, warning = card.progress()
+        self.library.save_progress(entries)
+        return warning
+
+    def _download(self, card: Card | None, report: Report) -> dict[str, str]:
+        """Fill the cache with wanted episodes the player lacks. Returns errors by episode ID."""
+        try:
+            present = self._present(card)
+        except OSError:
+            raise CardError("The player was disconnected") from None
+        missing = [(show, e) for show, e in self.desired()
+                   if e.id not in present and not audio.cached_path(self.cache, e.id).exists()]
+        errors: dict[str, str] = {}
+
+        def fetch(number: int, show: Show, episode: Episode) -> None:
+            if self.stop.is_set():
+                raise Stopped
+            label = f"{number} of {len(missing)}: {episode.title}"
+            try:
+                audio.prepare(self.client, episode, show.title, self.cache, self.stop,
+                              lambda text: report(f"{label} ({text})"))
+                self.library.set_episode_error(episode.id, None)
+            except AudioError as error:
+                errors[episode.id] = str(error)
+                self.library.set_episode_error(episode.id, str(error))
+
+        with ThreadPoolExecutor(DOWNLOADS) as pool:
+            jobs = [pool.submit(fetch, n, show, e) for n, (show, e) in enumerate(missing, 1)]
+        for job in jobs:
+            job.result()
+        return errors
+
+    def _present(self, card: Card | None) -> set[str]:
+        """IDs of wanted episodes already intact on the player."""
+        if card:
+            recorded = self.library.copies(card.device_id() or "")
+            paths = {path for path, size in recorded.items() if card.size(path) == size}
+        else:
+            paths = self.library.copied_paths()
+        return sync.on_player(paths, self.desired())
+
+    def apply(self, card: Card, plan: sync.Plan, report: Report) -> None:
+        sync.apply_plan(self.library, card, plan, self.stop, report)
+
+    def eject(self, card: Card) -> bool:
+        """Eject the player. Returns False if it is a plain folder."""
+        if self.player_path:
+            return False
+        volumes.eject(card.root)
+        return True
