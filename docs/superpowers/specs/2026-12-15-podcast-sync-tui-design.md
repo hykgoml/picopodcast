@@ -13,15 +13,20 @@ The project has two sub-projects:
 
 1. **This spec:** the Mac app, and the card layout both sides share.
 2. **Later spec:** player firmware (C/C++ with the Pico SDK), including USB drive
-   mode, Bluetooth playback, controls and progress tracking. Its first milestone
-   is playing a test sound through the user's own headphones.
+   mode, Bluetooth playback, controls and progress tracking. Its first milestone,
+   playing a test sound through the user's own headphones, is done.
 
 This spec is complete when the app can sync to a mounted FAT32 card or a local
 folder. It does not depend on the firmware.
 
 ## Hardware context
 
-The parts have been chosen but not tested.
+Bluetooth playback was tested on 2026-12-15: BTstack's `a2dp_source_demo`, built
+with Pico SDK 2.3.1 for `pico2_w`, played its built-in tune through EarFun Free
+2S earbuds (SBC, 44.1 kHz). One reconnect failed with a missing pairing key
+(0x63) until the Pico's saved keys were deleted and the earbuds paired again, so
+the firmware needs a way to forget and re-pair headphones. The display and card
+reader have not been tested.
 
 | Part | Role | Pins |
 |---|---|---|
