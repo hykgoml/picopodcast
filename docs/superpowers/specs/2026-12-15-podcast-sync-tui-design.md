@@ -1,0 +1,249 @@
+# Podcast Player: Mac Sync TUI and Card Contract
+
+Date: 2026-12-15
+Status: awaiting user review
+
+## Goal
+
+A terminal app on macOS that manages podcast subscriptions and syncs episodes
+to a LilyGO T-Embed used as a standalone podcast player.
+
+The project has two sub-projects:
+
+1. **This spec:** the Mac app, and the card layout both sides share.
+2. **Later spec:** player firmware (PlatformIO + Arduino), including USB drive
+   mode, playback, controls and progress tracking.
+
+This spec is complete when the app can sync to a mounted FAT32 card or a local
+folder. It does not depend on the firmware.
+
+## Hardware context
+
+Confirmed by querying the chip: ESP32-S3, 8 MB PSRAM, 16 MB flash, Wi-Fi and
+Bluetooth LE. From LilyGO's T-Embed repository: 320x170 LCD, rotary encoder with
+button, I2S audio output, microSD slot.
+
+Playback is assumed to be through the built-in speaker. The ESP32-S3 has no
+Bluetooth Classic, so ordinary Bluetooth headphones are not supported.
+
+The card's capacity and format have not been checked.
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Transfer | Player exposes its card as a USB drive; the app copies files |
+| Selection | Automatic newest-N per show, with pin and skip |
+| Audio | Every episode converted to mono MP3, 64 kbps CBR, 44.1 kHz |
+| Adding shows | Name search, feed URL, OPML import |
+| App stack | Python 3.12, `uv`, Textual, httpx, feedparser, SQLite, ffmpeg |
+
+## Components
+
+Code lives in `mac/`, as a Python package named `podsync`. `firmware/` is
+reserved for the second sub-project.
+
+| Module | Responsibility | Depends on |
+|---|---|---|
+| `feeds` | Search, fetch and parse feeds, parse OPML | network |
+| `library` | Store shows, episodes and their state | SQLite |
+| `selection` | Decide which episodes belong on the player | nothing (pure functions) |
+| `audio` | Download and convert episodes, manage the cache | network, ffmpeg |
+| `device` | Find the player, read progress, plan and apply a sync | filesystem, `diskutil` |
+| `tui` | Display state and start operations | all of the above |
+
+Only `tui` depends on Textual. Other modules report progress through callbacks.
+
+Local data:
+
+- Database: `~/Library/Application Support/podcast-player/library.db`
+- Converted audio: `~/Library/Caches/podcast-player/`
+
+## Feeds
+
+- Name search uses Apple's public podcast directory, which needs no account.
+  Search terms are sent to Apple only when the user runs a search.
+- Feed refresh uses ETag and Last-Modified headers when available.
+- An episode without an audio enclosure is ignored.
+- Episode identity is the feed's GUID, or the enclosure URL if there is no GUID.
+- Episode ID is the first 16 hex characters of
+  `sha256(feed_url + "\n" + identity)`, using the URL originally subscribed to.
+- Feed URLs can contain private tokens. They stay in the local database and are
+  never written to the card or to logs.
+
+## Selection rules
+
+Each show has a limit, default 3. The desired set for a show is:
+
+1. all pinned episodes; plus
+2. up to `limit` other episodes that are neither finished nor skipped, taking
+   episodes that are on the player and in progress first, then the newest.
+
+Consequences:
+
+- Pinned episodes do not count toward the limit and remain after being finished.
+- A new release does not displace an episode the user is partway through.
+- Finishing an episode makes room for the next newest unplayed one, which may be
+  older than the one finished.
+- Pin and skip are mutually exclusive; setting one clears the other.
+- Unsubscribing removes all of that show's episodes, including pinned ones, at
+  the next sync. The app asks for confirmation first.
+
+In progress means a saved position above zero and not finished. The player sets
+`finished`; the app treats it as permanent.
+
+## Card contract
+
+The card must be FAT32. All managed content is under `/podcasts`.
+
+```
+/podcasts/device.json
+/podcasts/library.json
+/podcasts/progress.json
+/podcasts/<show-id>/<episode-id>.mp3
+```
+
+IDs are lowercase hex, so all paths are short ASCII. `show-id` is the first 16
+hex characters of `sha256(feed_url)`. JSON is UTF-8. Each file has a `version`
+field, initially 1. A reader that finds an unsupported version must stop and
+report it rather than overwrite the file.
+
+`device.json` is written once, during setup:
+
+```json
+{"version": 1, "device_id": "a uuid", "name": "T-Embed"}
+```
+
+`library.json` is written only by the Mac. Shows are sorted by title and
+episodes newest first:
+
+```json
+{
+  "version": 1,
+  "shows": [{
+    "id": "0123456789abcdef",
+    "title": "Show A",
+    "episodes": [{
+      "id": "fedcba9876543210",
+      "title": "Episode 120",
+      "published": "2026-12-14",
+      "duration_s": 3120,
+      "size_bytes": 24960000,
+      "pinned": false
+    }]
+  }]
+}
+```
+
+`published` may be null.
+
+`progress.json` is written only by the player. It may be absent:
+
+```json
+{
+  "version": 1,
+  "episodes": {
+    "fedcba9876543210": {"position_s": 845, "finished": false}
+  }
+}
+```
+
+It has no timestamps because the player has no reliable clock. The player
+ignores unknown files and builds paths from IDs.
+
+## Device setup
+
+The app lists mounted removable volumes and the user chooses one. It then
+writes `device.json` and remembers the `device_id`. If the card already has a
+`device.json`, the app offers to adopt it.
+
+The app never formats a card. If the card is not FAT32, it explains the problem
+and stops. It syncs only to a volume whose `device_id` it remembers.
+
+For development, `--player-path DIR` uses a folder as the player and skips the
+volume, format and eject steps.
+
+## Sync
+
+**Prepare.**
+
+1. If the player is connected, read `progress.json` and save it to the database.
+2. Compute the desired set.
+3. Download and convert desired episodes missing from both cache and player.
+
+Downloads and conversions can finish without the player connected. The sync then
+waits for the player and recomputes the desired set after reading progress.
+
+**Plan.** Compare the desired set with the files on the card. A file counts as
+present only if its size matches the database. Show additions, removals and
+space needed, and ask for confirmation. Free space plus space recovered by
+removals must cover the additions and a 50 MB reserve; otherwise refuse and
+suggest lowering limits or removing pins.
+
+**Apply.**
+
+1. Remove leftover `.part` files that match the managed naming pattern.
+2. Write `library.json` listing only episodes that are staying.
+3. Delete removed episodes.
+4. Copy each new episode to `<episode-id>.mp3.part`, flush it, check its size,
+   then rename it.
+5. Write the final `library.json`.
+6. Flush and eject with `diskutil eject`, then report that unplugging is safe.
+
+The app deletes only episodes recorded in its database as copied to this
+`device_id`, and partial files it can identify. It records each copy before
+starting it, so an interrupted copy is still recognized. Other files are never
+touched.
+
+`library.json` is written to a temporary file and renamed. If it is missing or
+corrupt, the app rebuilds it from the database and the files on the card.
+
+Cached audio is deleted once its episode leaves the desired set.
+
+## Interface
+
+A show list, an episode table, a status line and a key bar.
+
+| Key | Action |
+|---|---|
+| `a` | Add a show by search, URL or OPML |
+| `u` | Unsubscribe, with confirmation |
+| `r` | Refresh all feeds |
+| `+` / `-` | Change the show's limit |
+| `p` / `x` | Toggle pin / skip |
+| `d` | Set up a player |
+| `s` | Sync |
+| `q` | Quit, with confirmation during a sync |
+
+Episode states are shown with a symbol and a word: on player, queued, pinned,
+in progress, finished, skipped, error. Network, conversion and copy work runs in
+the background so the interface stays responsive.
+
+## Error handling
+
+| Situation | Behavior |
+|---|---|
+| Feed fails to refresh | Mark the show, keep existing episodes, continue |
+| Download or conversion fails | Mark the episode, continue, retry next sync |
+| Player unplugged during sync | Stop and report; next sync cleans up and resumes |
+| `progress.json` corrupt | Warn, keep known progress, do not modify the file |
+| Not enough space | Refuse before changing the card |
+| Eject fails | Say files are copied but the card is not yet safe to unplug |
+| ffmpeg missing | Explain how to install it at startup |
+
+## Testing
+
+- `selection`: unit tests for every rule above.
+- `feeds`: sample RSS and OPML files, with a stub HTTP transport.
+- `audio`: convert a short generated tone and verify format and duration.
+- `device`: temporary folders, including interruption after each apply step,
+  corrupt JSON, low space, and proof that unrelated files survive.
+- `tui`: Textual's test driver for main flows.
+- Manual: sync to the real card in a reader and confirm it mounts and ejects.
+
+Automated tests use no live network and no real device.
+
+## Out of scope
+
+Firmware, Wi-Fi sync, playback on the Mac, chapters, artwork, streaming,
+feeds requiring a username and password, and platforms other than macOS.
