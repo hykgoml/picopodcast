@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef enum { KEY_A, KEY_B, KEY_X, KEY_Y, KEYS } ui_key_t;
+typedef enum { KEY_A, KEY_B, KEY_X, KEY_Y, KEY_LOUDER, KEY_QUIETER, KEYS } ui_key_t;
 
 typedef struct {
     const char *title;

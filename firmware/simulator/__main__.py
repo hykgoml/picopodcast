@@ -4,6 +4,7 @@
 """Try the player's screens: uv run simulator/__main__.py
 
 Keys: A, B, X and Y, or Return for A, Escape for B, and the up and down arrows for X and Y.
+Plus and minus are the volume buttons.
 """
 
 import time
@@ -13,7 +14,8 @@ from PIL import Image, ImageTk
 from screens import STEP, H, Player, W
 
 ZOOM = 2
-KEYS = {"a": "A", "b": "B", "x": "X", "y": "Y", "Return": "A", "Escape": "B", "Up": "X", "Down": "Y"}
+KEYS = {"a": "A", "b": "B", "x": "X", "y": "Y", "Return": "A", "Escape": "B", "Up": "X", "Down": "Y",
+        "plus": "+", "equal": "+", "minus": "-"}
 
 
 class Window:
@@ -25,7 +27,7 @@ class Window:
         self.releases = {}
         self.view = tk.Label(self.root, bd=0)
         self.view.grid(row=0, column=1, rowspan=2, pady=14)
-        for key, row, column in (("A", 0, 0), ("B", 1, 0), ("X", 0, 2), ("Y", 1, 2)):
+        for key, row, column in (("A", 0, 0), ("B", 1, 0), ("X", 0, 2), ("Y", 1, 2), ("+", 0, 3), ("-", 1, 3)):
             button = tk.Label(self.root, text=key, width=3, height=2, bg="#e9e9e4", fg="#222", font=("Helvetica", 16))
             button.grid(row=row, column=column, padx=10, pady=20, sticky="n" if row == 0 else "s")
             button.bind("<ButtonPress-1>", lambda _, k=key: self.player.key(k, True))

@@ -472,6 +472,11 @@ static void change_volume(int step) {
     if (volume > values[SET_MAX_VOLUME]) volume = values[SET_MAX_VOLUME];
     host->set_volume(volume < 0 ? 0 : volume);
     volume_until = now + VOLUME_SHOWN_MS;
+    if (screen != PLAYING) { // only that screen has room for the big number
+        char text[16];
+        snprintf(text, sizeof text, "Volume %d", host->playing().volume);
+        say(text);
+    }
 }
 
 void ui_key(ui_key_t key, bool down, uint32_t at) {
@@ -480,6 +485,13 @@ void ui_key(ui_key_t key, bool down, uint32_t at) {
     keys[key].down = down;
     last_press = now;
     dirty = true;
+    if (key >= KEY_LOUDER) { // these work on every screen, and leave a dark screen dark
+        if (down) {
+            keys[key].repeat = now + REPEAT_WAIT;
+            change_volume(key == KEY_LOUDER ? 5 : -5);
+        }
+        return;
+    }
     if (down) {
         keys[key].held = false;
         keys[key].since = now;
@@ -504,13 +516,13 @@ void ui_key(ui_key_t key, bool down, uint32_t at) {
 }
 
 static void repeat_keys(void) {
-    for (int key = KEY_X; key <= KEY_Y; key++) {
+    for (int key = KEY_X; key < KEYS; key++) {
         if (!keys[key].down || keys[key].repeat == UINT32_MAX || (int32_t)(now - keys[key].repeat) < 0) continue;
         keys[key].held = true;
         keys[key].repeat = now + REPEAT_MS;
         last_press = now;
         dirty = true;
-        if (screen == PLAYING) change_volume(key == KEY_X ? 5 : -5);
+        if (key >= KEY_LOUDER || screen == PLAYING) change_volume(key == KEY_X || key == KEY_LOUDER ? 5 : -5);
         else move(key == KEY_X ? -1 : 1);
     }
 }

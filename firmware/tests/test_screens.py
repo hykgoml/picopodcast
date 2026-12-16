@@ -78,6 +78,34 @@ def test_skip_and_volume_limits() -> None:
     assert same(top.crop((0, 90, W, 205)), p.image().crop((0, 90, W, 205)))
 
 
+def test_volume_buttons() -> None:
+    p = Player()
+    p.press("YA")
+    before = p.image()
+    p.press("+")  # 75
+    if OUT:
+        p.image().save(OUT / "volume-in-list.png")
+    assert p.volume == 75
+    assert same(before.crop((0, 0, W, 205)), p.image().crop((0, 0, W, 205)))  # stays on the list
+    p.wait(2600)
+    assert same(before, p.image())
+    p.press("+", 3000)
+    assert p.volume == 80  # the maximum
+    p.press("-", 1000)
+    assert 40 <= p.volume <= 60
+    p.press("-", 5000)
+    assert p.volume == 0
+    p.wait(31000)
+    assert not p.awake
+    p.press("++")
+    assert p.volume == 10 and not p.awake  # works in a pocket
+    p.press("B")
+    assert p.awake
+    p.press("AAA")  # playing
+    p.press("+")
+    assert p.volume == 15 and p.number("fake_skips") == 0
+
+
 def test_screen_sleeps_and_first_press_only_wakes() -> None:
     p = Player()
     before = p.image()
@@ -149,7 +177,7 @@ def test_every_path_survives_random_presses() -> None:
     random.seed(4)
     p = Player()
     for _ in range(6000):
-        p.press(random.choice("AABXYYY"), random.choice((20, 20, 20, 700)))
+        p.press(random.choice("AABXYYY+-"), random.choice((20, 20, 20, 700)))
     assert p.image().getbbox() and H
 
 

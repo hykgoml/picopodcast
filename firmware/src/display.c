@@ -13,7 +13,7 @@
 #define PIN_CLOCK 18
 #define PIN_DATA 19
 #define PIN_LIGHT 20
-static const uint8_t button_pins[4] = {12, 13, 14, 15};
+static const uint8_t button_pins[] = {12, 13, 14, 15, 4, 5}; // the last two are the volume buttons
 static const uint8_t led_pins[3] = {6, 7, 8};
 
 static int channel;
@@ -35,7 +35,7 @@ static void command(uint8_t code, const char *data, size_t length) {
 }
 
 void display_init(void) {
-    for (int i = 0; i < 4; i++) {
+    for (unsigned i = 0; i < sizeof button_pins; i++) {
         gpio_init(button_pins[i]);
         gpio_pull_up(button_pins[i]);
     }

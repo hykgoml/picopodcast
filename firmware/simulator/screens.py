@@ -37,7 +37,7 @@ class Player:
             self.draws += self.lib.ui_update(self.now)
 
     def key(self, key: str, down: bool) -> None:
-        self.lib.ui_key("ABXY".index(key), down, self.now)
+        self.lib.ui_key("ABXY+-".index(key), down, self.now)
 
     def press(self, keys: str, hold: int = 60) -> None:
         for key in keys:
@@ -45,6 +45,10 @@ class Player:
             self.wait(hold)
             self.key(key, False)
             self.wait(40)
+
+    @property
+    def volume(self) -> int:
+        return self.lib.fake_volume()
 
     @property
     def awake(self) -> bool:

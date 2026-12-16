@@ -71,6 +71,7 @@ static const ui_host_t host = {
     earbuds_state, paired_count, paired_name, paired_connected, connect, disconnect, forget,
     search, stop_search, found_count, found_name, found_signal, pair, test_sound, setting_changed};
 
+int fake_volume(void) { return now_playing.volume; }
 void fake_start(uint32_t now) { ui_start(&host, now); }
 void fake_position(uint32_t ms, uint32_t length) { now_playing.position_ms = ms; now_playing.length_ms = length; }
 

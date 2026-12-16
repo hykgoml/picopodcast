@@ -12,6 +12,7 @@
 #include "pico/stdlib.h"
 
 static uint32_t draws, draw_us, longest_draw_us;
+static const char key_names[] = "abxy+-";
 static uint32_t typed_until[KEYS]; // keys held down by typing
 
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
@@ -43,7 +44,7 @@ static void print_help(void) {
            "play, pause, back, forward, start\n"
            "repeat          turn repeating on or off\n"
            "volume 70       0 to 100 (70 is normal)\n"
-           "key a [700]     press a button, for so many ms\n"
+           "key a [700]     press a, b, x, y, + or -, for so many ms\n"
            "screen          print the picture on the screen\n"
            "status, reboot\n");
 }
@@ -68,9 +69,9 @@ static void run_command(char *line) {
     else if (IS("start")) app_start_over();
     else if (IS("repeat")) printf("Repeat is %s\n", app_toggle_repeat() ? "on" : "off");
     else if (IS("volume") && argument) { app_set_volume(number); printf("Volume %d%%\n", app_screens.playing().volume); }
-    else if (IS("key") && argument && strchr("abxy", argument[0])) {
+    else if (IS("key") && argument && strchr(key_names, argument[0])) {
         char *length = strtok(NULL, " ");
-        typed_until[strchr("abxy", argument[0]) - "abxy"] = now_ms() + (length ? (uint32_t)atoi(length) : 60);
+        typed_until[strchr(key_names, argument[0]) - key_names] = now_ms() + (length ? (uint32_t)atoi(length) : 60);
     }
     else if (IS("screen")) print_screen();
     else if (IS("status")) print_status();

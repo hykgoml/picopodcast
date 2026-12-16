@@ -18,6 +18,17 @@ picotool load -f -x build/player.uf2
 
 To control it, run `screen /dev/cu.usbmodem*` and type `help`. Leave with Ctrl-A, K, Y.
 
+## Volume buttons
+
+Two push buttons, each between its pin and ground. They need no resistors, and the player
+works without them.
+
+| Button | Pin |
+|---|---|
+| Louder | GP4 (physical pin 6) |
+| Quieter | GP5 (physical pin 7) |
+| Ground for both | GND (physical pin 8) |
+
 ## On the Mac
 
 - `uv run simulator/__main__.py` opens the player's screens in a window, with made-up podcasts.
