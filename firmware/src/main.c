@@ -18,7 +18,7 @@
 extern const uint8_t clip_start[], clip_end[];
 
 static bool playing, repeat, resume_on_connect;
-static int volume = 40, chime_at = CHIME_SAMPLES;
+static int volume = 70, chime_at = CHIME_SAMPLES;
 static int32_t gain;
 
 static size_t read_clip(void *context, uint32_t offset, uint8_t *to, size_t len) {
@@ -130,7 +130,7 @@ static void print_help(void) {
            "test            play a test sound\n"
            "play, pause, back, forward, start\n"
            "repeat          turn repeating on or off\n"
-           "volume 40       0 to 100\n"
+           "volume 70       0 to 100 (70 is normal)\n"
            "status, reboot\n");
 }
 
