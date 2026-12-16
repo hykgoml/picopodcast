@@ -87,7 +87,8 @@ Consequences:
   older than the one finished.
 - Pin and skip are mutually exclusive; setting one clears the other.
 - Unsubscribing removes all of that show's episodes, including pinned ones, at
-  the next sync. The app asks for confirmation first.
+  the next sync. The app asks for confirmation first. Records of what was copied
+  to the player survive until those files are removed.
 
 In progress means a saved position above zero and not finished. The player sets
 `finished`; the app treats it as permanent.
@@ -155,24 +156,32 @@ ignores unknown files and builds paths from IDs.
 
 The app lists mounted removable volumes and the user chooses one. It then
 writes `device.json` and remembers the `device_id`. If the card already has a
-`device.json`, the app offers to adopt it.
+`device.json`, the app offers to adopt it. Adoption shows how many files match
+`/podcasts/<16 hex>/<16 hex>.mp3` and, once confirmed, records them as managed
+by the app. Later syncs may then keep, replace or remove them.
 
 The app never formats a card. If the card is not FAT32, it explains the problem
 and stops. It syncs only to a volume whose `device_id` it remembers.
 
-For development, `--player-path DIR` uses a folder as the player and skips the
+For development, `--player-path DIR` uses a folder as the player. It
+creates `device.json` if absent, remembers its ID automatically, and skips the
 volume, format and eject steps.
 
 ## Sync
 
-**Prepare.**
+**Prepare.** Sync uses the episodes already in the database; it does not refresh
+feeds. The status line shows when feeds were last refreshed.
 
 1. If the player is connected, read `progress.json` and save it to the database.
 2. Compute the desired set.
 3. Download and convert desired episodes missing from both cache and player.
 
 Downloads and conversions can finish without the player connected. The sync then
-waits for the player and recomputes the desired set after reading progress.
+waits for the player, reads progress, recomputes the desired set, and repeats
+step 3 for anything newly desired.
+
+An episode that fails to download or convert is left out of this sync and shown
+in the plan as failed. Planned removals still go ahead.
 
 **Plan.** Compare the desired set with the files on the card. A file counts as
 present only if its size matches the database. Show additions, removals and
@@ -190,8 +199,8 @@ suggest lowering limits or removing pins.
 5. Write the final `library.json`.
 6. Flush and eject with `diskutil eject`, then report that unplugging is safe.
 
-The app deletes only episodes recorded in its database as copied to this
-`device_id`, and partial files it can identify. It records each copy before
+The app deletes only episodes recorded in its database as copied to or
+adopted from this `device_id`, and partial files it can identify. It records each copy before
 starting it, so an interrupted copy is still recognized. Other files are never
 touched.
 
