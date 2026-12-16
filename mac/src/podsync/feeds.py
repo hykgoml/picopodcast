@@ -50,7 +50,7 @@ class SearchResult:
 
 def clean(text: str | None, fallback: str) -> str:
     """One line of text without control characters, which could disturb a terminal."""
-    text = "".join(" " if unicodedata.category(c) == "Cc" else c for c in text or "")
+    text = "".join(" " if unicodedata.category(c) in ("Cc", "Cs") else c for c in text or "")
     return " ".join(text.split()) or fallback
 
 
@@ -98,8 +98,17 @@ def fetch(client: httpx.Client, url: str, etag: str | None = None,
     response = _get(client, url, headers=headers)
     if response.status_code == 304:
         return None
-    return parse(response.content, response.headers.get("etag"),
-                 response.headers.get("last-modified"))
+    try:
+        return parse(response.content, _validator(response, "etag"), _validator(response, "last-modified"))
+    except FeedError:
+        raise
+    except Exception:  # feeds are arbitrary input; one bad one must not stop the rest
+        raise FeedError("This feed could not be read") from None
+
+
+def _validator(response: httpx.Response, name: str) -> str | None:
+    value = response.headers.get(name)
+    return value if value and value.isascii() else None  # must be sendable as a header
 
 
 def parse(content: bytes, etag: str | None = None, modified: str | None = None) -> Feed:
@@ -117,7 +126,7 @@ def _item(entry) -> FeedItem | None:
     when = entry.get("published_parsed") or entry.get("updated_parsed")
     sort_key = calendar.timegm(when) if when else 0
     return FeedItem(
-        identity=entry.get("id") or url,
+        identity=clean(entry.get("id"), url),
         title=clean(entry.get("title"), "Untitled episode"),
         url=url,
         published=local_date(sort_key) if when else None,
@@ -135,8 +144,10 @@ def local_date(timestamp: int) -> str | None:
 
 
 def _is_audio(enclosure) -> bool:
-    href = enclosure.get("href") or ""
-    if urlsplit(href).scheme.lower() not in ("http", "https"):
+    try:
+        href = normalize_url(enclosure.get("href") or "")
+        href.encode()
+    except (FeedError, UnicodeEncodeError):
         return False
     path = urlsplit(href).path.lower()
     return enclosure.get("type", "").startswith("audio/") or path.endswith((".mp3", ".m4a"))
@@ -148,7 +159,7 @@ def _seconds(text: str | None) -> int | None:
         total = 0
         for part in (text or "").strip().split(":"):
             total = total * 60 + int(float(part))
-        return total if total > 0 else None
+        return total if 0 < total < 10_000_000 else None
     except (ValueError, OverflowError):
         return None
 

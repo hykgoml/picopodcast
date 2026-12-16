@@ -111,3 +111,26 @@ def test_dates_are_local(monkeypatch):
 def test_control_characters_are_removed():
     assert feeds.clean("a\x1b[31mb\n c", "x") == "a [31mb c"
     assert feeds.clean(None, "x") == "x"
+
+
+def test_malformed_items_do_not_break_a_feed():
+    bad = RSS.replace(b"https://cdn.example/1.m4a", b"http://[bad/1.mp3").replace(b"1:02:03", b"9" * 40)
+    item, = feeds.fetch(client(lambda r: httpx.Response(200, content=bad)), "https://x/f").items
+    assert item.duration_s is None
+
+
+def test_unreadable_character_is_a_feed_error():
+    bad = RSS.replace(b"<title>Two", b"<title>T&#xD800;wo")
+    with pytest.raises(feeds.FeedError, match="could not be read"):
+        feeds.fetch(client(lambda r: httpx.Response(200, content=bad)), "https://x/f")
+
+
+def test_unsendable_validator_is_dropped():
+    reply = httpx.Response(200, content=RSS, headers=[(b"etag", "é".encode())])
+    assert feeds.fetch(client(lambda r: reply), "https://x/f").etag is None
+
+
+def test_parser_crash_is_a_feed_error(monkeypatch):
+    monkeypatch.setattr(feeds, "parse", lambda *a: 1 / 0)
+    with pytest.raises(feeds.FeedError, match="could not be read"):
+        feeds.fetch(client(lambda r: httpx.Response(200, content=RSS)), "https://x/f")

@@ -144,3 +144,31 @@ async def test_quit_while_busy_asks(app):
 
 def test_duration_text():
     assert [duration_text(s) for s in (None, 3120, 3600, 3599)] == ["", "52m", "1h 00m", "1h 00m"]
+
+
+async def test_plan_waits_for_an_open_dialog(app):
+    async with app.run_test(size=(120, 40)) as pilot:
+        await add_by_url(app, pilot)
+        await pilot.press("s", "a")
+        await until(pilot, lambda: app.waiting)
+        assert isinstance(app.screen, AddScreen)
+        await pilot.press("y", "escape")
+        app.check_player()
+        await until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+
+
+async def test_long_plan_scrolls_and_keeps_buttons_visible(app):
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.push_screen(ConfirmScreen("\n".join(f"line {n}" for n in range(60)), "Sync"))
+        await pilot.pause()
+        assert app.screen.query_one("#yes").region.bottom <= 24
+        await pilot.press("pagedown")
+        await pilot.pause(0.5)
+        assert app.screen.query_one("VerticalScroll").scroll_y > 0
+
+
+async def test_odd_search_text_does_not_crash(app):
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.press("a", "tilde", "f", "o", "o", "enter")
+        await pilot.pause(0.2)
+        assert isinstance(app.screen, AddScreen)

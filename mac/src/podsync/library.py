@@ -25,8 +25,8 @@ CREATE TABLE IF NOT EXISTS episodes (
 CREATE INDEX IF NOT EXISTS episodes_by_show ON episodes(show_id, sort_key DESC);
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS copies (
-    device_id TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
-    PRIMARY KEY (device_id, path));
+    device_id TEXT NOT NULL, path TEXT NOT NULL COLLATE NOCASE, size INTEGER NOT NULL,
+    complete INTEGER NOT NULL, PRIMARY KEY (device_id, path));
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -40,8 +40,22 @@ class Library:
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys = ON")
-        self._db.executescript(_SCHEMA)
+        self._migrate()
         self._lock = threading.RLock()
+
+    def _migrate(self) -> None:
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        old = self._db.execute("SELECT 1 FROM sqlite_master WHERE name = 'copies'").fetchone()
+        if version < 1 and old:  # paths used to be case-sensitive, unlike the card
+            with self._db:
+                self._db.execute("ALTER TABLE copies RENAME TO old_copies")
+        self._db.executescript(_SCHEMA)
+        if version < 1:
+            with self._db:
+                if old:
+                    self._db.execute("INSERT OR IGNORE INTO copies SELECT device_id, path, size, 1 FROM old_copies")
+                    self._db.execute("DROP TABLE old_copies")
+                self._db.execute("PRAGMA user_version = 1")
 
     def close(self) -> None:
         with self._lock:
@@ -140,10 +154,11 @@ class Library:
         return {row["path"]: row["size"] for row in rows}
 
     def copied_paths(self) -> set[str]:
-        return {row["path"] for row in self._run("SELECT path FROM copies")}
+        """Paths of fully copied files on any player."""
+        return {row["path"] for row in self._run("SELECT path FROM copies WHERE complete")}
 
-    def record_copy(self, device_id: str, path: str, size: int) -> None:
-        self._run("INSERT OR REPLACE INTO copies VALUES (?, ?, ?)", (device_id, path, size))
+    def record_copy(self, device_id: str, path: str, size: int, complete: bool = True) -> None:
+        self._run("INSERT OR REPLACE INTO copies VALUES (?, ?, ?, ?)", (device_id, path, size, complete))
 
     def forget_copy(self, device_id: str, path: str) -> None:
         self._run("DELETE FROM copies WHERE device_id = ? AND path = ?", (device_id, path))

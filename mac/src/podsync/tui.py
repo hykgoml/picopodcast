@@ -7,7 +7,7 @@ from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Input, Label, OptionList, SelectionList, Static
 from textual.widgets.option_list import Option
@@ -52,17 +52,13 @@ def state_text(episode: Episode, wanted: bool, on_player: bool) -> str:
 
 
 def plan_text(plan: Plan) -> str:
-    lines = []
-    if plan.add:
-        lines.append(f"Add {len(plan.add)} ({size_text(sum(e.size for e in plan.add))}):")
-        lines += [f"  + {e.show.title}: {e.episode.title}" for e in plan.add]
-    if plan.remove:
-        lines.append(f"Remove {len(plan.remove)}:")
-        lines += [f"  - {path}" for path in plan.remove]
+    summary = f"Add {len(plan.add)} ({size_text(sum(e.size for e in plan.add))}), remove {len(plan.remove)}"
     if plan.failed:
-        lines.append(f"Could not get {len(plan.failed)}:")
-        lines += [f"  ! {episode.title}: {reason}" for episode, reason in plan.failed]
-    lines.append(f"Free space on the player: {size_text(plan.free)}")
+        summary += f", {len(plan.failed)} unavailable"
+    lines = [f"{summary}. The player has {size_text(plan.free)} free.", ""]
+    lines += [f"- {path}" for path in plan.remove]
+    lines += [f"+ {e.show.title}: {e.episode.title}" for e in plan.add]
+    lines += [f"! {episode.title}: {reason}" for episode, reason in plan.failed]
     return "\n".join(lines)
 
 
@@ -75,7 +71,7 @@ class ConfirmScreen(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
-            with Vertical(classes="scroll"):
+            with VerticalScroll():
                 yield Static(self.text, markup=False)
             with Horizontal(classes="buttons"):
                 yield Button(f"{self.yes} (y)", id="yes", variant="primary")
@@ -128,7 +124,9 @@ class AddScreen(ModalScreen[str | Path | None]):
         text = event.value.strip()
         if not text:
             return
-        path = Path(text.strip("'\"")).expanduser()
+        path = Path(text.strip("'\""))
+        if text.startswith("~/"):
+            path = path.expanduser()
         if "://" in text:
             self.dismiss(text)
         elif path.suffix.lower() in (".opml", ".xml"):
@@ -204,9 +202,9 @@ class PodsyncApp(App):
     #message, #player { height: 1; padding: 0 1; }
     #player { color: $text-muted; }
     ModalScreen { align: center middle; }
-    .dialog { width: 80%; max-width: 100; height: auto; max-height: 80%; border: round $accent;
+    .dialog { width: 80%; max-width: 100; height: auto; max-height: 90%; border: round $accent;
               padding: 1 2; background: $surface; }
-    .scroll { height: auto; max-height: 20; overflow-y: auto; }
+    ConfirmScreen VerticalScroll { height: auto; max-height: 50vh; }
     .buttons { height: auto; margin-top: 1; }
     .buttons Button { margin-right: 2; }
     OptionList, SelectionList { height: auto; max-height: 16; }
@@ -331,7 +329,7 @@ class PodsyncApp(App):
         if (connected, free) != (self.connected, self.free):
             self.connected, self.free = connected, free
             self.show_player()
-        if connected and self.waiting and not self.busy and len(self.screen_stack) == 1:
+        if connected and self.waiting and not self.busy and not self.dialog_open():
             self.start_sync()
 
     # Background jobs
@@ -341,6 +339,10 @@ class PodsyncApp(App):
             self.call_from_thread(call, *args)
         except RuntimeError:
             pass  # the app is closing
+
+    def dialog_open(self) -> bool:
+        """Opening a second dialog would catch keys meant for the first."""
+        return len(self.screen_stack) > 1
 
     def run_job(self, job: Callable, done: Callable) -> None:
         """Run job(report) in a thread, then done(result) here."""
@@ -395,6 +397,8 @@ class PodsyncApp(App):
                      self.choose_apple)
 
     def choose_apple(self, shows) -> None:
+        if self.dialog_open():
+            return
         if not shows:
             self.say("Every show you follow in Apple Podcasts is already here")
             return
@@ -445,6 +449,8 @@ class PodsyncApp(App):
         self.run_job(lambda report: (report("Looking for cards..."), removable_volumes())[1], self.choose_volume)
 
     def choose_volume(self, found) -> None:
+        if self.dialog_open():
+            return
         if not found:
             self.alert("No removable cards found. Connect the player and try again.")
             return
@@ -458,6 +464,8 @@ class PodsyncApp(App):
                                       [f"{v.name} ({v.filesystem})" for v in found]), chosen)
 
     def confirm_volume(self, volume, count: int) -> None:
+        if self.dialog_open():
+            return
         text = f"Use {volume.name} as your player?"
         if count:
             text += (f"\n\nIt already holds {count} synced episodes. podsync will manage them, "
@@ -489,6 +497,9 @@ class PodsyncApp(App):
             else:
                 self.say("Episodes are ready. Connect the player and press d to set it up.")
             return
+        if self.dialog_open():
+            self.waiting = True  # the player check starts again once the dialog closes
+            return
         card, plan, warning = result
         if warning:
             self.notify(warning, severity="warning", timeout=10, markup=False)
@@ -499,14 +510,22 @@ class PodsyncApp(App):
 
         def answered(yes: bool | None) -> None:
             if yes:
-                self.run_job(lambda report: self.finish_sync(card, plan, report), self.say)
+                self.run_job(lambda report: self.finish_sync(card, plan, report), self.synced)
         if plan.add or plan.remove or plan.failed:
             self.push_screen(ConfirmScreen(plan_text(plan), "Sync"), answered)
         else:
             self.call_later(answered, True)  # nothing to ask; just rewrite the episode list
 
-    def finish_sync(self, card, plan: Plan, report) -> str:
-        self.service.apply(card, plan, report)
+    def synced(self, outcome: str | None) -> None:
+        if outcome:
+            self.say(outcome)
+        else:
+            self.notify("Something changed, so the sync is being worked out again")
+            self.start_sync()
+
+    def finish_sync(self, card, plan: Plan, report) -> str | None:
+        if not self.service.apply(card, plan, report):
+            return None
         report("Ejecting...")
         try:
             ejected = self.service.eject(card)

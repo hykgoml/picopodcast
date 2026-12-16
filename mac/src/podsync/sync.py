@@ -57,6 +57,12 @@ def _key(path: str) -> tuple[str, str | None]:
     return folder.lower(), short_id(name)
 
 
+def _check_connected(card: Card, device_id: str) -> None:
+    """Stop if the card was unplugged, or swapped for another one."""
+    if card.device_id() != device_id:
+        raise SyncError("The player was disconnected. Reconnect it and sync again.")
+
+
 def on_player(paths, episodes: list[tuple[Show, Episode]]) -> set[str]:
     """IDs of the episodes that the given card paths belong to."""
     keys = {_key(path) for path in paths}
@@ -70,6 +76,7 @@ def build_plan(library: Library, card: Card, device_id: str, desired: list[tuple
         plan = Plan(device_id, card.free())
         recorded = library.copies(device_id)
         on_card = {path: size for path in recorded if (size := card.size(path)) is not None}
+        owned = {path.lower() for path in recorded}
         intact = {_key(path): path for path, size in on_card.items() if size == recorded[path]}
         kept = set()
         for show, episode in desired:
@@ -82,11 +89,12 @@ def build_plan(library: Library, card: Card, device_id: str, desired: list[tuple
             source = cached_path(cache, episode.id)
             if not source.exists():
                 plan.failed.append((episode, errors.get(episode.id, "Not downloaded")))
-            elif path not in recorded and (card.base / path).exists():
+            elif path.lower() not in owned and (card.base / path).exists():
                 plan.failed.append((episode, "Another file on the card has the same name"))
             else:
                 plan.add.append(Entry(show, episode, path, source.stat().st_size, source))
         plan.remove = {path: size for path, size in on_card.items() if path not in kept}
+        _check_connected(card, device_id)  # or files would only seem to be missing
         return plan
     except OSError as error:
         raise SyncError(f"Could not read the player: {error.strerror}") from None
@@ -97,6 +105,7 @@ def apply_plan(library: Library, card: Card, plan: Plan, stop: threading.Event,
     if plan.shortfall:
         raise SyncError("Not enough space on the card")
     try:
+        _check_connected(card, plan.device_id)
         for partial in card.partials():
             partial.unlink()
         # Records of files that are already gone must not claim a later file of that name.
@@ -107,6 +116,7 @@ def apply_plan(library: Library, card: Card, plan: Plan, stop: threading.Event,
             report(f"Removing {path.partition('/')[2]}")
             file = card.base / path
             file.unlink(missing_ok=True)
+            _check_connected(card, plan.device_id)  # "missing" may mean unplugged
             library.forget_copy(plan.device_id, path)
             try:
                 file.parent.rmdir()
@@ -114,9 +124,17 @@ def apply_plan(library: Library, card: Card, plan: Plan, stop: threading.Event,
                 pass  # not empty
         for number, entry in enumerate(plan.add, 1):
             report(f"Copying {number} of {len(plan.add)}: {entry.episode.title}")
-            library.record_copy(plan.device_id, entry.path, entry.size)
+            _check_connected(card, plan.device_id)
+            owned = {path.lower() for path in library.copies(plan.device_id)}
+            if entry.path.lower() not in owned and (card.base / entry.path).exists():
+                raise SyncError(f"Another file on the card is already named {entry.path}")
+            library.record_copy(plan.device_id, entry.path, entry.size, complete=False)
             _copy(entry.source, card.base / entry.path, entry.size, stop)
+            library.record_copy(plan.device_id, entry.path, entry.size)
+        _check_connected(card, plan.device_id)
         card.write_library(_manifest(plan.keep + plan.add))
+        for entry in plan.keep:  # a copy interrupted just after finishing is now known good
+            library.record_copy(plan.device_id, entry.path, entry.size)
     except OSError as error:
         raise SyncError(f"The sync was interrupted ({error.strerror}). "
                         "Reconnect the player and sync again.") from None

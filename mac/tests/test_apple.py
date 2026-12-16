@@ -17,10 +17,10 @@ def database(tmp_path):
     path.parent.mkdir()
     db = sqlite3.connect(path)
     db.execute("CREATE TABLE ZMTPODCAST (ZTITLE, ZAUTHOR, ZFEEDURL, ZSUBSCRIBED, ZSTORECOLLECTIONID)")
-    db.executemany("INSERT INTO ZMTPODCAST VALUES (?, ?, ?, ?, 7)", [
-        ("Pod", "Me", "https://pod/feed", 1), ("Another", None, "https://pod/other", 1),
-        ("Unfollowed", "", "https://pod/x", 0), ("Subscriber only", "", None, 1),
-        ("Internal", "", "internal://1", 1)])
+    db.executemany("INSERT INTO ZMTPODCAST VALUES (?, ?, ?, ?, ?)", [
+        ("Pod", "Me", "https://pod/feed", 1, 7), ("Another", None, "https://pod/other", 1, 8),
+        ("Unfollowed", "", "https://pod/x", 0, 9), ("Subscriber only", "", None, 1, 10),
+        ("Internal", "", "internal://1", 1, None)])
     db.commit()
     db.close()
     return path

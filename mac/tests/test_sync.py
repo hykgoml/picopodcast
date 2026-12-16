@@ -243,3 +243,58 @@ def test_damaged_progress_is_ignored_and_kept(world, text):
     entries, warning = world.card.progress()
     assert entries == [] and "damaged" in warning
     assert file.read_bytes() == text.encode("latin-1")
+
+
+def test_plan_is_never_applied_to_another_card(world):
+    world.sync(0)
+    plan = world.plan(1)
+    (world.card.base / "device.json").write_text('{"version": 1, "device_id": "other"}')
+    before = {p: p.read_bytes() for p in world.card.root.rglob("*") if p.is_file()}
+    with pytest.raises(sync.SyncError, match="disconnected"):
+        sync.apply_plan(world.library, world.card, plan, world.stop)
+    assert before == {p: p.read_bytes() for p in world.card.root.rglob("*") if p.is_file()}
+
+
+def test_file_that_appears_after_planning_is_not_overwritten(world):
+    plan = world.plan(0)
+    (world.card.base / "Show").mkdir()
+    (world.card.base / world.path(0)).write_text("mine")
+    with pytest.raises(sync.SyncError, match="already named"):
+        sync.apply_plan(world.library, world.card, plan, world.stop)
+    assert (world.card.base / world.path(0)).read_text() == "mine"
+
+
+@pytest.mark.parametrize("stage", ["Removing", "Copying"])
+def test_volume_vanishing_mid_sync_keeps_ownership(world, stage):
+    world.sync(0, 1)
+    plan = world.plan(2)
+    root, away = world.card.root, world.card.root.with_name("away")
+
+    def unplug(text):
+        if text.startswith(stage) and root.exists():
+            root.rename(away)
+    with pytest.raises(sync.SyncError):
+        sync.apply_plan(world.library, world.card, plan, world.stop, unplug)
+    assert not root.exists()
+    away.rename(root)
+    assert world.files() <= set(world.library.copies(world.device))
+    world.sync(2)
+    assert world.files() == {world.path(2)} == set(world.listed())
+
+
+def test_folder_case_never_causes_removal(world):
+    world.sync(0)
+    (world.card.base / "Show").rename(world.card.base / "tmp")
+    (world.card.base / "tmp").rename(world.card.base / "show")
+    for path, size in world.card.scan().items():
+        world.library.record_copy(world.device, path, size)
+    assert len(world.library.copies(world.device)) == 1
+    plan = world.sync(0)
+    assert plan.remove == {} and len(world.files()) == 1
+
+
+def test_interrupted_copy_is_not_shown_as_on_the_player(world):
+    world.stop.set()
+    with pytest.raises(Stopped):
+        world.sync(0)
+    assert world.library.copied_paths() == set() and len(world.library.copies(world.device)) == 1

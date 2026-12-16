@@ -50,7 +50,7 @@ Bluetooth Classic.
 | Selection | Automatic newest-N per show, with pin and skip |
 | Audio output | Bluetooth only |
 | Audio files | Every episode converted to mono MP3, 64 kbps CBR, 44.1 kHz |
-| Adding shows | Name search, feed URL, OPML import |
+| Adding shows | Name search, feed URL, OPML import, Apple Podcasts import |
 | App stack | Python 3.12, `uv`, Textual, httpx, feedparser, SQLite, ffmpeg |
 
 ## Components
@@ -78,6 +78,9 @@ Local data:
 
 - Name search uses Apple's public podcast directory, which needs no account.
   Search terms are sent to Apple only when the user runs a search.
+- Apple Podcasts import reads the shows followed on this Mac from its local
+  database, read-only. If a stored feed address fails, the app asks Apple's
+  directory for the show's current one.
 - Feed refresh uses ETag and Last-Modified headers when available.
 - An episode without an audio enclosure is ignored.
 - Episode identity is the feed's GUID, or the enclosure URL if there is no GUID.
@@ -231,6 +234,10 @@ suggest lowering limits or removing pins.
 5. Write the final `library.json`.
 6. Flush and eject with `diskutil eject`, then report that unplugging is safe.
 
+Before applying, the app reads progress again; if the desired set has changed it
+makes a new plan and asks again. While applying, it checks before each change
+that the same card is still connected. Paths are compared ignoring case.
+
 The app deletes only episodes recorded in its database as copied to or
 adopted from this `device_id`, and partial files it can identify. It records each copy before
 starting it, so an interrupted copy is still recognized. Other files are never
@@ -248,6 +255,7 @@ A show list, an episode table, a status line and a key bar.
 | Key | Action |
 |---|---|
 | `a` | Add a show by search, URL or OPML |
+| `i` | Import followed shows from Apple Podcasts |
 | `u` | Unsubscribe, with confirmation |
 | `r` | Refresh all feeds |
 | `+` / `-` | Change the show's limit |

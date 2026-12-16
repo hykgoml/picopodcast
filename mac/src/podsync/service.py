@@ -148,9 +148,9 @@ class Service:
         try:
             card = Card(root)
             id = card.set_up()
-            known = self.library.copies(id)
+            known = {path.lower() for path in self.library.copies(id)}
             for path, size in card.scan().items():
-                if path not in known:
+                if path.lower() not in known:
                     self.library.record_copy(id, path, size)
             self.library.remember_device(id)
         except OSError as error:
@@ -164,18 +164,19 @@ class Service:
         Returns the player, the plan and any warning, or None if no player is
         connected. In that case the downloads are done and ready for later.
         """
-        warning = None
-        card = self.player()
-        if card:
-            warning = self._load_progress(card)
-        errors = self._download(card, report)
-        if card is None:
+        errors: dict[str, str] = {}
+        while True:
+            card = self.player()
+            if card:
+                self._load_progress(card)
+            self._download(card, report, errors)
+            # Downloads take a while. Listening, pins or a new card can change what is wanted.
             card = self.player()
             if card is None:
                 return None
-            # Progress can change what is wanted, so check again.
             warning = self._load_progress(card)
-            errors = self._download(card, report)
+            if not self._missing(card, errors):
+                break
         desired = self.desired()
         audio.prune_cache(self.cache, {episode.id for _, episode in desired})
         device_id = card.device_id()
@@ -188,15 +189,18 @@ class Service:
         self.library.save_progress(entries)
         return warning
 
-    def _download(self, card: Card | None, report: Report) -> dict[str, str]:
-        """Fill the cache with wanted episodes the player lacks. Returns errors by episode ID."""
+    def _missing(self, card: Card | None, errors: dict[str, str]) -> list[tuple[Show, Episode]]:
+        """Wanted episodes that still need downloading, leaving out those that failed."""
         try:
             present = self._present(card)
         except OSError:
             raise CardError("The player was disconnected") from None
-        missing = [(show, e) for show, e in self.desired()
-                   if e.id not in present and not audio.cached_path(self.cache, e.id).exists()]
-        errors: dict[str, str] = {}
+        return [(show, e) for show, e in self.desired() if e.id not in present and e.id not in errors
+                and not audio.cached_path(self.cache, e.id).exists()]
+
+    def _download(self, card: Card | None, report: Report, errors: dict[str, str]) -> None:
+        """Fill the cache with wanted episodes the player lacks, adding failures to errors."""
+        missing = self._missing(card, errors)
 
         def fetch(number: int, show: Show, episode: Episode) -> None:
             if self.stop.is_set():
@@ -214,7 +218,6 @@ class Service:
             jobs = [pool.submit(fetch, n, show, e) for n, (show, e) in enumerate(missing, 1)]
         for job in jobs:
             job.result()
-        return errors
 
     def _present(self, card: Card | None) -> set[str]:
         """IDs of wanted episodes already intact on the player."""
@@ -225,8 +228,16 @@ class Service:
             paths = self.library.copied_paths()
         return sync.on_player(paths, self.desired())
 
-    def apply(self, card: Card, plan: sync.Plan, report: Report) -> None:
+    def apply(self, card: Card, plan: sync.Plan, report: Report) -> bool:
+        """Carry out a plan. Returns False, changing nothing, if it is out of date."""
+        if card.device_id() != plan.device_id:
+            return False
+        self._load_progress(card)
+        planned = {e.episode.id for e in plan.keep + plan.add} | {e.id for e, _ in plan.failed}
+        if planned != {episode.id for _, episode in self.desired()}:
+            return False
         sync.apply_plan(self.library, card, plan, self.stop, report)
+        return True
 
     def eject(self, card: Card) -> bool:
         """Eject the player. Returns False if it is a plain folder."""

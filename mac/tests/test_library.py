@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 
 from podsync.feeds import Feed, FeedItem
@@ -87,3 +89,16 @@ def test_data_survives_reopening(tmp_path):
     first.save_feed("https://a", feed("Show", "1"))
     first.close()
     assert [s.title for s in Library(path).shows()] == ["Show"]
+
+
+def test_old_copy_records_are_migrated(tmp_path):
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE copies (device_id TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,"
+               " PRIMARY KEY (device_id, path))")
+    db.execute("INSERT INTO copies VALUES ('d', 'Show/a.mp3', 5), ('d', 'show/a.mp3', 5)")
+    db.commit()
+    db.close()
+    Library(path).close()
+    library = Library(path)
+    assert len(library.copies("d")) == 1 and len(library.copied_paths()) == 1

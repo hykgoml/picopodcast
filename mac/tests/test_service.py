@@ -164,3 +164,37 @@ def test_removable_volumes(tmp_path, monkeypatch):
     monkeypatch.setattr(volumes, "_diskutil", lambda *a: plistlib.dumps(info[a[-1].rsplit("/", 1)[1]]))
     found, = volumes.removable_volumes()
     assert (found.name, found.is_fat32) == ("CARD", True)
+
+
+def progress(service, root, title, position, finished=False):
+    show, = service.library.shows()
+    id = next(e.id for e in service.library.episodes(show.id) if e.title == title)
+    (root / "podcasts/progress.json").write_text(json.dumps(
+        {"version": 1, "episodes": {id: {"position_s": position, "finished": finished}}}))
+
+
+def test_listening_during_downloads_is_respected(service, web, root):
+    run(service)
+    web.count = 5
+    service.refresh(quiet)
+    card, plan, _ = service.prepare(lambda text: progress(service, root, "Ep 2", 60))
+    service.apply(card, plan, quiet)
+    assert titles(root) == ["Ep 5", "Ep 4", "Ep 2"]
+
+
+def test_pin_added_during_downloads_is_included(service, root):
+    show, = service.library.shows()
+    oldest = service.library.episodes(show.id)[-1]
+
+    def pin(text):
+        if not service.library.episode(oldest.id).pinned:
+            service.library.toggle_pin(oldest.id)
+    _, plan, _ = service.prepare(pin)
+    assert len(plan.add) == 4 and plan.failed == []
+
+
+def test_out_of_date_plan_is_not_applied(service, root):
+    card, plan, _ = service.prepare(quiet)
+    progress(service, root, "Ep 4", 5, finished=True)
+    assert service.apply(card, plan, quiet) is False
+    assert not (root / "podcasts/library.json").exists()
