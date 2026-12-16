@@ -46,12 +46,10 @@ def test_episodes_dropped_from_feed_are_kept(library):
     assert len(library.episodes(show.id)) == 2
 
 
-def test_pin_and_skip_exclude_each_other(library):
+def test_pin_clears_skip(library):
     show = library.save_feed("https://a", feed("Show", "1"))
     get = lambda: library.episodes(show.id)[0]
-    library.toggle_pin(get().id)
-    library.toggle_skip(get().id)
-    assert get().skipped and not get().pinned
+    library.set_choice(get().id, skipped=True)
     library.toggle_pin(get().id)
     assert get().pinned and not get().skipped
     library.toggle_pin(get().id)
@@ -102,3 +100,18 @@ def test_old_copy_records_are_migrated(tmp_path):
     Library(path).close()
     library = Library(path)
     assert len(library.copies("d")) == 1 and len(library.copied_paths()) == 1
+
+
+def test_columns_are_added_to_an_old_database(tmp_path):
+    path = tmp_path / "v1.db"
+    library = Library(path)
+    show = library.save_feed("https://a", feed("Show", "1"))
+    library.close()
+    db = sqlite3.connect(path)
+    db.execute("ALTER TABLE shows DROP COLUMN enabled")
+    db.execute("ALTER TABLE episodes DROP COLUMN added")
+    db.execute("PRAGMA user_version = 1")
+    db.commit()
+    db.close()
+    library = Library(path)
+    assert library.show(show.id).enabled is True and library.episodes(show.id)[0].added is False

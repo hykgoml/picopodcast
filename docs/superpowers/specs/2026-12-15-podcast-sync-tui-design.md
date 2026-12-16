@@ -47,7 +47,7 @@ Bluetooth Classic.
 | Topic | Decision |
 |---|---|
 | Transfer | Player exposes its card as a USB drive; the app copies files |
-| Selection | Automatic newest-N per show, with pin and skip |
+| Selection | Automatic newest-N per show, with episodes and shows ticked by hand |
 | Audio output | Bluetooth only |
 | Audio files | Every episode converted to mono MP3, 64 kbps CBR, 44.1 kHz |
 | Adding shows | Name search, feed URL, OPML import, Apple Podcasts import |
@@ -93,9 +93,11 @@ Local data:
 
 Each show has a limit, default 3. The desired set for a show is:
 
-1. all pinned episodes; plus
-2. up to `limit` other episodes that are neither finished nor skipped, taking
-   episodes that are on the player and in progress first, then the newest.
+1. all pinned episodes, and unfinished episodes added by hand; plus
+2. the first `limit` other unfinished episodes, taking episodes that are on the
+   player and in progress first, then the newest, less any left out by hand.
+
+A show that is turned off has an empty desired set but keeps its choices.
 
 Consequences:
 
@@ -103,7 +105,8 @@ Consequences:
 - A new release does not displace an episode the user is partway through.
 - Finishing an episode makes room for the next newest unplayed one, which may be
   older than the one finished.
-- Pin and skip are mutually exclusive; setting one clears the other.
+- Leaving an episode out does not bring in an older one in its place.
+- An episode is pinned, added, left out, or none of these, never two at once.
 - Unsubscribing removes all of that show's episodes, including pinned ones, at
   the next sync. The app asks for confirmation first. Records of what was copied
   to the player survive until those files are removed.
@@ -119,6 +122,8 @@ The card must be FAT32. All managed content is under `/podcasts`.
 /podcasts/device.json
 /podcasts/library.json
 /podcasts/progress.json
+/podcasts/settings.json
+/podcasts/player.json
 /podcasts/<show folder>/<YYYY-MM-DD> <episode title> [<short-id>].mp3
 ```
 
@@ -176,6 +181,7 @@ episodes newest first:
 ```json
 {
   "version": 1,
+  "cleared": 0,
   "episodes": {
     "fedcba9876543210": {"position_s": 845, "finished": false}
   }
@@ -184,6 +190,56 @@ episodes newest first:
 
 It has no timestamps because the player has no reliable clock. The player
 plays only files listed in `library.json` and ignores all others.
+
+`cleared` is the last `clear_progress` request the player acted on (see below).
+The app ignores the file while it differs from the number requested, so old
+positions do not return after a clear.
+
+`settings.json` is written only by the Mac:
+
+```json
+{
+  "version": 1,
+  "settings": {
+    "skip_back_s": 15, "skip_forward_s": 30, "max_volume": 80, "brightness": 75,
+    "screen_timeout_s": 30, "autoplay": true, "sleep_timer_min": 0
+  },
+  "requests": {"pair_headphones": 0, "forget_headphones": 0, "clear_progress": 0}
+}
+```
+
+Zero means never for the screen timeout and off for the sleep timer. Requests are
+counters. The player keeps the last number it handled in its own flash, acts once
+when it sees a different one, and then reports it. A new player starts at 0.
+
+`player.json` is written only by the player, and may be absent:
+
+```json
+{
+  "version": 1,
+  "headphones": [{"name": "EarFun Free 2S", "working": true}],
+  "handled": {"pair_headphones": 0, "forget_headphones": 0, "clear_progress": 0}
+}
+```
+
+Headphones are listed most recently used first. `working` is whether the last
+connection attempt succeeded. No Bluetooth addresses or keys are written.
+
+### Headphones: requirements for the firmware
+
+Pairing must never need the Mac. The player's own menu must:
+
+- show whether headphones are connected now, and to which pair;
+- list paired headphones, and connect to or forget any one of them;
+- pair a new pair: search, list what is found, choose, and play a test sound;
+- keep existing pairings when a new one is added;
+- open pairing by itself if nothing is paired;
+- if stored pairing keys are rejected (seen in testing as error 0x63), say so and
+  offer to pair again instead of retrying forever.
+
+The Mac app shows the last report and can request pairing or forgetting at the
+player's next start. It cannot see a live Bluetooth connection, because the card
+is either in use by the player or mounted on the Mac.
 
 ## Device setup
 
@@ -250,7 +306,10 @@ Cached audio is deleted once its episode leaves the desired set.
 
 ## Interface
 
-A show list, an episode table, a status line and a key bar.
+Three tabs, status lines and a key bar. "Choose" has a show list, an episode table
+and a running total of hours and space. "On player" lists what is on the card and
+what the next sync will change. "Player settings" has the settings, the
+headphones last reported, and the resets.
 
 | Key | Action |
 |---|---|
@@ -259,13 +318,18 @@ A show list, an episode table, a status line and a key bar.
 | `u` | Unsubscribe, with confirmation |
 | `r` | Refresh all feeds |
 | `+` / `-` | Change the show's limit |
-| `p` / `x` | Toggle pin / skip |
+| `1` / `2` / `3` | Switch tabs |
+| Space | Tick or untick a show or episode |
+| `/` | Filter the current list |
+| `p` | Always keep an episode, even when finished |
+| Left / Right, Enter | Change a setting; run a reset, with confirmation |
+| `w` | Send settings to the player without syncing podcasts |
 | `d` | Set up a player |
 | `s` | Sync |
 | `q` | Quit, with confirmation during a sync |
 
-Episode states are shown with a symbol and a word: on player, queued, pinned,
-in progress, finished, skipped, error. Network, conversion and copy work runs in
+Episode states are shown in words: on player, to add, to remove, always keep, in
+progress, finished, error. Network, conversion and copy work runs in
 the background so the interface stays responsive.
 
 ## Error handling

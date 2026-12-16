@@ -15,8 +15,15 @@ mkdir -p ~/fake-player
 uv run podsync --player-path ~/fake-player
 ```
 
-Press `i` to import the shows you follow in Apple Podcasts, or `a` to add a podcast, then `s` to sync. Tab moves between the two lists.
-Each podcast keeps its newest 3 unplayed episodes on the player; change that with
-`+` and `-`. Pin (`p`) keeps an episode until you unpin it. Skip (`x`) leaves one out.
+Press `i` to import the shows you follow in Apple Podcasts, or `a` to add a podcast,
+then `s` to sync. Keys `1`, `2` and `3` switch tabs.
+
+- **Choose:** space ticks or unticks a show or an episode; a tick means it will be on
+  the player after the next sync. Each podcast's newest 3 unplayed episodes are ticked
+  for you; change that number with `+` and `-`. `p` keeps an episode even after you
+  finish it. `/` filters the list you are in, and Esc clears the filter.
+- **On player:** what is on the card and what the next sync will change.
+- **Player settings:** left and right change a setting, Enter runs a reset or pairs
+  headphones, and `w` sends changes to the player without syncing podcasts.
 
 Run the tests with `uv run pytest`.

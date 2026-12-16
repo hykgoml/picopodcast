@@ -1,11 +1,14 @@
+import json
 import threading
+from datetime import date
 
 import httpx
 import pytest
 from test_service import Web, titles
 
 from podsync.service import Service
-from podsync.tui import AddScreen, ConfirmScreen, PodsyncApp, duration_text
+from podsync.dialogs import AddScreen, ConfirmScreen
+from podsync.tui import PodsyncApp, date_text, duration_text
 
 
 @pytest.fixture
@@ -37,8 +40,21 @@ def message(app):
     return str(app.query_one("#message").render())
 
 
+def ticks(app):
+    return "".join("x" if str(app.table.get_row_at(i)[0]) == "[x]" else "." for i in range(app.table.row_count))
+
+
 def states(app):
-    return [str(app.table.get_row_at(i)[0]) for i in range(app.table.row_count)]
+    return [str(app.table.get_row_at(i)[3]) for i in range(app.table.row_count)]
+
+
+def settings_text(app):
+    return "\n".join(str(o.prompt) for o in app.settings_list.options)
+
+
+async def choose_setting(app, pilot, id):
+    app.settings_list.highlighted = app.settings_list.get_option_index(id)
+    await pilot.press("enter")
 
 
 async def add_by_url(app, pilot):
@@ -50,13 +66,13 @@ async def add_by_url(app, pilot):
 async def test_add_by_address_and_sync(app, root):
     async with app.run_test(size=(120, 40)) as pilot:
         await add_by_url(app, pilot)
-        assert states(app) == ["↓ queued"] * 3 + [""]
+        assert states(app) == ["to add"] * 3 + [""]
         await pilot.press("s")
         await until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
         await pilot.press("y")
         await until(pilot, lambda: message(app) == "Synced.")
         assert titles(root) == ["Ep 4", "Ep 3", "Ep 2"]
-        assert states(app) == ["● on player"] * 3 + [""]
+        assert states(app) == ["on player"] * 3 + [""]
 
 
 async def test_declining_a_sync_changes_nothing(app, root):
@@ -69,15 +85,84 @@ async def test_declining_a_sync_changes_nothing(app, root):
         assert not (root / "podcasts/library.json").exists()
 
 
-async def test_pin_skip_and_keep(app):
-    async with app.run_test(size=(120, 40)) as pilot:
+async def test_ticking_episodes_and_shows(app):
+    async with app.run_test(size=(140, 40)) as pilot:
         await add_by_url(app, pilot)
-        await pilot.press("minus", "minus")
-        assert states(app) == ["↓ queued", "", "", ""]
-        await pilot.press("tab", "x", "down", "down", "p")
-        assert states(app) == ["- skipped", "↓ queued", "★ pinned, queued", ""]
-        await pilot.press("p", "plus")
-        assert states(app) == ["- skipped", "↓ queued", "↓ queued", ""]
+        assert ticks(app) == "xxx."
+        assert "Selected: 3 episodes" in str(app.query_one("#totals").render())
+        await pilot.press("tab", "space", "down", "down", "down", "space")
+        assert ticks(app) == ".xxx"
+        assert app.selected_episode() == app.views[0].episodes[3].id
+        await pilot.press("shift+tab", "minus", "minus", "minus")
+        assert ticks(app) == "...x"
+        await pilot.press("space")
+        assert ticks(app) == "...." and str(app.shows.get_row_at(0)[0]) == "[ ]"
+        await pilot.press("tab", "space")
+        assert ticks(app) == "...."  # the show is off
+        await pilot.press("shift+tab", "space")
+        assert ticks(app) == "...x"
+
+
+async def test_filter(app):
+    async with app.run_test(size=(140, 40)) as pilot:
+        await add_by_url(app, pilot)
+        await pilot.press("tab", "slash", "e", "p", "space", "3")
+        assert app.table.row_count == 1
+        await pilot.press("enter", "space")
+        assert ticks(app) == "."
+        await pilot.press("escape")
+        assert ticks(app) == "x.x." and app.focused is app.table
+
+
+async def test_on_player_tab(app):
+    async with app.run_test(size=(140, 40)) as pilot:
+        await add_by_url(app, pilot)
+        await pilot.press("2")
+        await pilot.pause()
+        assert [app.contents.get_row_at(i)[0] for i in range(app.contents.row_count)] == ["+ add"] * 3
+        await pilot.press("space", "a")  # choosing keys do nothing here
+        assert not app.dialog_open() and ticks(app) == "xxx."
+
+
+async def test_settings_and_pairing(app, root):
+    async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.press("3")
+        await pilot.pause()
+        assert "has not reported yet" in settings_text(app)
+        await pilot.press("right")
+        assert app.service.settings.values()["skip_back_s"] == 30
+        await choose_setting(app, pilot, "reset:pair_headphones")
+        await pilot.press("y")
+        await until(pilot, lambda: not app.busy and "Press w" in message(app))
+        assert "Pair new headphones...  (waiting for the player)" in settings_text(app)
+        await pilot.press("w")
+        await until(pilot, lambda: message(app) == "Settings sent.")
+        data = json.loads((root / "podcasts/settings.json").read_text())
+        assert data["requests"]["pair_headphones"] == 1 and data["settings"]["skip_back_s"] == 30
+        # The player starts, pairs, and reports back.
+        (root / "podcasts/player.json").write_text(json.dumps({"version": 1, "handled": {"pair_headphones": 1},
+            "headphones": [{"name": "EarFun [x]\x1b", "working": True}, {"name": "Old", "working": False}, 5]}))
+        app.check_player()
+        await until(pilot, lambda: "EarFun [x] (working), Old (could not connect last time)" in settings_text(app))
+        assert "waiting" not in settings_text(app)
+
+
+async def test_remove_all(app, root):
+    async with app.run_test(size=(140, 40)) as pilot:
+        await add_by_url(app, pilot)
+        await pilot.press("s")
+        await until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("y")
+        await until(pilot, lambda: message(app) == "Synced.")
+        await pilot.press("3")
+        await pilot.pause()
+        await choose_setting(app, pilot, "reset:remove_all")
+        await pilot.press("n")
+        assert len(titles(root)) == 3
+        await choose_setting(app, pilot, "reset:remove_all")
+        await pilot.press("y")
+        await until(pilot, lambda: message(app) == "Removed 3 episodes from the player")
+        assert titles(root) == [] and ticks(app) == "xxx."
 
 
 async def test_unsubscribe_asks_first(app, library):
@@ -105,7 +190,7 @@ async def test_search_and_bracketed_titles(library, web, tmp_path, root):
         await until(pilot, lambda: isinstance(app.screen, AddScreen) and app.screen.results)
         await pilot.press("enter")
         await until(pilot, lambda: app.table.row_count == 1 and not app.busy)
-        assert str(app.table.get_row_at(0)[3]) == "[/b] One [link=x]"
+        assert str(app.table.get_row_at(0)[4]) == "[/b] One [link=x]"
         await pilot.press("u")
         await pilot.pause()
 
@@ -172,3 +257,32 @@ async def test_odd_search_text_does_not_crash(app):
         await pilot.press("a", "tilde", "f", "o", "o", "enter")
         await pilot.pause(0.2)
         assert isinstance(app.screen, AddScreen)
+
+
+async def test_everything_fits_a_small_terminal(app):
+    async with app.run_test(size=(80, 24)) as pilot:
+        await add_by_url(app, pilot)
+        for key, id in (("1", "#totals"), ("2", "#contents"), ("3", "#sent")):
+            await pilot.press(key)
+            await pilot.pause(0.1)
+            for widget in (id, "#message", "#player"):
+                region = app.query_one(widget).region
+                assert region.height and region.bottom < 24
+
+
+async def test_player_tab_opens_at_the_top(app, web):
+    async with app.run_test(size=(80, 24)) as pilot:
+        await add_by_url(app, pilot)
+        web.count = 28
+        await pilot.press("r")
+        await until(pilot, lambda: app.table.row_count == 28 and not app.busy)
+        await pilot.press(*["plus"] * 28)
+        await pilot.press("tab", "home", "space", "space", "2")
+        await pilot.pause(0.5)
+        assert app.contents.row_count == 28
+        assert app.contents.cursor_row == 0 and app.contents.scroll_y == 0
+
+
+def test_dates():
+    assert date_text(None) == "" and date_text("2020-03-05") == "Mar 2020"
+    assert date_text(f"{date.today().year}-03-05") == "Mar 05"

@@ -52,7 +52,7 @@ class Plan:
         return max(0, needed - self.free - sum(self.remove.values()))
 
 
-def _key(path: str) -> tuple[str, str | None]:
+def key(path: str) -> tuple[str, str | None]:
     folder, _, name = path.partition("/")
     return folder.lower(), short_id(name)
 
@@ -65,7 +65,7 @@ def _check_connected(card: Card, device_id: str) -> None:
 
 def on_player(paths, episodes: list[tuple[Show, Episode]]) -> set[str]:
     """IDs of the episodes that the given card paths belong to."""
-    keys = {_key(path) for path in paths}
+    keys = {key(path) for path in paths}
     return {e.id for show, e in episodes if (show.folder.lower(), e.id[:8]) in keys}
 
 
@@ -77,7 +77,7 @@ def build_plan(library: Library, card: Card, device_id: str, desired: list[tuple
         recorded = library.copies(device_id)
         on_card = {path: size for path in recorded if (size := card.size(path)) is not None}
         owned = {path.lower() for path in recorded}
-        intact = {_key(path): path for path, size in on_card.items() if size == recorded[path]}
+        intact = {key(path): path for path, size in on_card.items() if size == recorded[path]}
         kept = set()
         for show, episode in desired:
             path = intact.get((show.folder.lower(), episode.id[:8]))

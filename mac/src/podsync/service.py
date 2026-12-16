@@ -1,8 +1,10 @@
 """User-level operations. Blocking; the interface runs them in worker threads."""
 
+import json
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -16,6 +18,7 @@ from .library import Library
 from .models import Episode, Show
 from .naming import show_id
 from .selection import choose
+from .settings import Settings
 
 Report = Callable[[str], None]
 DOWNLOADS = 2
@@ -23,6 +26,23 @@ DOWNLOADS = 2
 
 def make_client() -> httpx.Client:
     return httpx.Client(follow_redirects=True, timeout=30, headers={"User-Agent": "podsync/0.1"})
+
+
+@dataclass(frozen=True)
+class View:
+    """A show with everything the interface needs to draw it."""
+    show: Show
+    episodes: list[Episode]
+    wanted: set[str]  # should be on the player
+    present: set[str]  # was on it when last seen
+
+
+@dataclass(frozen=True)
+class CardItem:
+    change: str  # "keep", "add" or "remove"
+    show: str
+    title: str
+    episode: Episode | None = None
 
 
 class Service:
@@ -33,6 +53,7 @@ class Service:
         self.cache = cache
         self.player_path = player_path
         self.stop = threading.Event()
+        self.settings = Settings(library)
         if player_path:
             self.library.remember_device(Card(player_path).set_up())
 
@@ -106,26 +127,53 @@ class Service:
 
     # Selection
 
-    def on_player(self, show: Show, episodes: list[Episode]) -> set[str]:
-        """Episodes of a show that were last known to be on a player."""
-        return sync.on_player(self.library.copied_paths(), [(show, e) for e in episodes])
+    def view(self, show: Show, copied: set[str] | None = None) -> View:
+        episodes = self.library.episodes(show.id)
+        copied = self.library.copied_paths() if copied is None else copied
+        present = sync.on_player(copied, [(show, e) for e in episodes])
+        return View(show, episodes, {e.id for e in choose(show, episodes, present)}, present)
 
-    def chosen(self, show: Show, episodes: list[Episode]) -> set[str]:
-        return {e.id for e in choose(episodes, show.keep, self.on_player(show, episodes))}
+    def views(self) -> list[View]:
+        copied = self.library.copied_paths()
+        return [self.view(show, copied) for show in self.library.shows()]
 
     def desired(self) -> list[tuple[Show, Episode]]:
-        wanted = []
-        for show in self.library.shows():
-            episodes = self.library.episodes(show.id)
-            chosen = self.chosen(show, episodes)
-            wanted += [(show, episode) for episode in episodes if episode.id in chosen]
-        return wanted
+        return [(v.show, e) for v in self.views() for e in v.episodes if e.id in v.wanted]
 
-    def pending(self) -> tuple[int, int]:
-        """How many episodes the next sync would add and remove, as last known."""
-        wanted, paths = self.desired(), self.library.copied_paths()
-        present = sync.on_player(paths, wanted)
-        return len(wanted) - len(present), max(0, len(paths) - len(present))
+    def toggle_episode(self, id: str) -> None:
+        """Make an episode wanted if it is not, or the reverse."""
+        episode = self.library.episode(id)
+        show = self.library.show(episode.show_id) if episode else None
+        if not show:
+            return
+
+        def wanted() -> bool:
+            return id in self.view(show).wanted
+        if wanted():
+            self.library.set_choice(id)
+            if wanted():  # it was chosen automatically
+                self.library.set_choice(id, skipped=True)
+        else:
+            self.library.set_choice(id)
+            if not wanted():
+                # A finished episode has to be pinned, or it would be dropped again at once.
+                self.library.set_choice(id, pinned=episode.finished, added=not episode.finished)
+
+    def contents(self, views: list[View]) -> list[CardItem]:
+        """What is on the player, as last seen, and what the next sync will change."""
+        items, matched = [], set()
+        for v in views:
+            for e in v.episodes:
+                if e.id in v.present:
+                    matched.add((v.show.folder.lower(), e.id[:8]))
+                if e.id in v.wanted or e.id in v.present:
+                    change = "remove" if e.id not in v.wanted else "keep" if e.id in v.present else "add"
+                    items.append(CardItem(change, v.show.title, e.title, e))
+        for path in sorted(self.library.copied_paths()):
+            if sync.key(path) not in matched:  # from a show no longer subscribed to
+                folder, _, name = path.partition("/")
+                items.append(CardItem("remove", folder, name))
+        return items
 
     # The player
 
@@ -152,6 +200,7 @@ class Service:
             for path, size in card.scan().items():
                 if path.lower() not in known:
                     self.library.record_copy(id, path, size)
+            self.settings.adopt(card.settings())
             self.library.remember_device(id)
         except OSError as error:
             raise CardError(f"Could not write to the card: {error.strerror}") from None
@@ -185,7 +234,7 @@ class Service:
         return card, sync.build_plan(self.library, card, device_id, desired, self.cache, errors), warning
 
     def _load_progress(self, card: Card) -> str | None:
-        entries, warning = card.progress()
+        entries, warning = card.progress(self.settings.requests()["clear_progress"])
         self.library.save_progress(entries)
         return warning
 
@@ -237,7 +286,59 @@ class Service:
         if planned != {episode.id for _, episode in self.desired()}:
             return False
         sync.apply_plan(self.library, card, plan, self.stop, report)
+        self.send_settings(card)
         return True
+
+    def capacity(self, card: Card) -> int:
+        """Space for podcasts: what is free plus what they already use."""
+        return card.free() + sum(self.library.copies(card.device_id() or "").values())
+
+    def check_player(self) -> tuple[bool, int, bool]:
+        """Returns (connected, bytes free, whether the player reported something new)."""
+        card = self.player()
+        if card is None:
+            return False, 0, False
+        self.library.set_meta("capacity", str(self.capacity(card)))
+        status = card.status()
+        report = json.dumps(asdict(status)) if status else None
+        changed = report is not None and report != self.library.get_meta("player_status")
+        if changed:
+            self.library.set_meta("player_status", report)
+        return True, card.free(), changed
+
+    # Player settings and resets
+
+    def connected_player(self) -> Card:
+        card = self.player()
+        if card is None:
+            raise CardError("Connect the player first")
+        return card
+
+    def send_settings(self, card: Card) -> None:
+        try:
+            if card.device_id() not in self.library.devices():
+                raise CardError("The player was disconnected")
+            card.write_settings(self.settings.payload())
+        except OSError as error:
+            raise CardError(f"Could not write to the player: {error.strerror}") from None
+        self.settings.mark_sent()
+
+    def clear_progress(self) -> None:
+        self.settings.request("clear_progress")
+        self.library.clear_progress()
+
+    def remove_all(self, card: Card, report: Report) -> int:
+        """Delete every episode this app put on the player. Returns how many."""
+        plan = sync.build_plan(self.library, card, card.device_id() or "", [], self.cache, {})
+        sync.apply_plan(self.library, card, plan, self.stop, report)
+        return len(plan.remove)
+
+    def reset_player(self, card: Card, report: Report) -> None:
+        self.remove_all(card, report)
+        self.settings.restore_defaults()
+        self.settings.request("forget_headphones")
+        self.clear_progress()
+        self.send_settings(card)
 
     def eject(self, card: Card) -> bool:
         """Eject the player. Returns False if it is a plain folder."""

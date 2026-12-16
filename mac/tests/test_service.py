@@ -198,3 +198,87 @@ def test_out_of_date_plan_is_not_applied(service, root):
     progress(service, root, "Ep 4", 5, finished=True)
     assert service.apply(card, plan, quiet) is False
     assert not (root / "podcasts/library.json").exists()
+
+
+def ticked(service):
+    return [e.title for _, e in service.desired()]
+
+
+def by_title(service, title):
+    show, = service.library.shows()
+    return next(e.id for e in service.library.episodes(show.id) if e.title == title)
+
+
+def test_ticking_and_unticking_change_only_that_episode(service):
+    assert ticked(service) == ["Ep 4", "Ep 3", "Ep 2"]
+    service.toggle_episode(by_title(service, "Ep 4"))
+    assert ticked(service) == ["Ep 3", "Ep 2"]
+    service.toggle_episode(by_title(service, "Ep 1"))
+    assert ticked(service) == ["Ep 3", "Ep 2", "Ep 1"]
+    service.toggle_episode(by_title(service, "Ep 4"))
+    service.toggle_episode(by_title(service, "Ep 1"))
+    assert ticked(service) == ["Ep 4", "Ep 3", "Ep 2"]
+
+
+def test_finished_episode_can_be_ticked_again(service):
+    id = by_title(service, "Ep 4")
+    service.library.save_progress([(id, 1, True)])
+    assert "Ep 4" not in ticked(service)
+    service.toggle_episode(id)
+    assert "Ep 4" in ticked(service)
+    service.toggle_episode(id)
+    assert "Ep 4" not in ticked(service)
+
+
+def test_turning_a_show_off_keeps_choices(service):
+    service.toggle_episode(by_title(service, "Ep 1"))
+    show, = service.library.shows()
+    service.library.toggle_show(show.id)
+    assert ticked(service) == []
+    service.library.toggle_show(show.id)
+    assert len(ticked(service)) == 4
+
+
+def test_contents_shows_the_next_sync(service):
+    run(service)
+    service.toggle_episode(by_title(service, "Ep 4"))
+    service.toggle_episode(by_title(service, "Ep 1"))
+    changes = {i.title: i.change for i in service.contents(service.views())}
+    assert changes == {"Ep 4": "remove", "Ep 3": "keep", "Ep 2": "keep", "Ep 1": "add"}
+    service.library.unsubscribe(service.library.shows()[0].id)
+    assert [i.change for i in service.contents(service.views())] == ["remove"] * 3
+
+
+def test_clearing_history_ignores_old_positions_until_the_player_agrees(service, root):
+    run(service)
+    progress(service, root, "Ep 4", 9, finished=True)
+    run(service)
+    assert "Ep 4" not in ticked(service)
+    service.clear_progress()
+    run(service)
+    assert "Ep 4" in ticked(service)  # progress.json still says finished
+    file = root / "podcasts/progress.json"
+    file.write_text(json.dumps(json.loads(file.read_text()) | {"cleared": 1}))
+    run(service)
+    assert "Ep 4" not in ticked(service)
+
+
+def test_sync_sends_settings(service, root):
+    service.settings.change("brightness", 1)
+    run(service)
+    assert json.loads((root / "podcasts/settings.json").read_text())["settings"]["brightness"] == 100
+    assert service.settings.sent
+
+
+def test_reset_player(service, root):
+    run(service)
+    (root / "podcasts/Pod/mine.txt").write_text("keep")
+    service.settings.change("brightness", 1)
+    service.reset_player(service.connected_player(), quiet)
+    assert list(Card(root).scan()) == [] and (root / "podcasts/Pod/mine.txt").exists()
+    data = json.loads((root / "podcasts/settings.json").read_text())
+    assert data["requests"] == {"pair_headphones": 0, "forget_headphones": 1, "clear_progress": 1}
+    assert data["settings"]["brightness"] == 75
+    assert len(service.library.shows()) == 1
+    run(service)
+    assert len(titles(root)) == 3

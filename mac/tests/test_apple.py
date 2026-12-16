@@ -8,7 +8,8 @@ from test_tui import until
 from podsync import apple
 from podsync.feeds import FeedError
 from podsync.service import Service
-from podsync.tui import PickScreen, PodsyncApp
+from podsync.dialogs import PickScreen
+from podsync.tui import PodsyncApp
 
 
 @pytest.fixture

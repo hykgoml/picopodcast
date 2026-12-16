@@ -8,6 +8,7 @@ class Show:
     title: str
     folder: str
     keep: int = 3
+    enabled: bool = True
     etag: str | None = None
     modified: str | None = None
     error: str | None = None
@@ -23,8 +24,9 @@ class Episode:
     published: str | None = None  # YYYY-MM-DD
     sort_key: int = 0  # Unix time, 0 if undated
     duration_s: int | None = None
-    pinned: bool = False
-    skipped: bool = False
+    pinned: bool = False  # keep, even after it is finished
+    added: bool = False  # chosen by hand, until it is finished
+    skipped: bool = False  # left out by hand
     finished: bool = False
     position_s: int = 0
     error: str | None = None

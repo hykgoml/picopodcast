@@ -4,8 +4,10 @@ import json
 import os
 import shutil
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
+from .feeds import clean
 from .naming import short_id
 
 VERSION = 1
@@ -17,6 +19,19 @@ class CardError(Exception):
 
 class _Unreadable(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class Headphones:
+    name: str
+    working: bool  # whether the last connection attempt succeeded
+
+
+@dataclass(frozen=True)
+class PlayerStatus:
+    """What the player last reported about itself."""
+    headphones: list[Headphones]  # most recently used first
+    handled: dict[str, int]  # the last request of each kind it acted on
 
 
 def _whole(value) -> bool:
@@ -72,12 +87,18 @@ class Card:
             self._write("device.json", {"version": VERSION, "device_id": id, "name": "Podcast Player"})
         return id
 
-    def progress(self) -> tuple[list[tuple[str, int, bool]], str | None]:
-        """Saved positions as (episode ID, seconds, finished), and a warning if unreadable."""
+    def progress(self, cleared: int = 0) -> tuple[list[tuple[str, int, bool]], str | None]:
+        """Saved positions as (episode ID, seconds, finished), and a warning if unreadable.
+
+        Positions from before the last "clear" request are ignored: the player
+        has not acted on that request yet.
+        """
         try:
             data = self._read("progress.json")
         except _Unreadable:
             return [], "The player's saved positions are damaged and were ignored"
+        if data and data.get("cleared", 0) != cleared:
+            return [], None
         entries = (data or {}).get("episodes", {})
         if not isinstance(entries, dict):
             return [], "The player's saved positions are damaged and were ignored"
@@ -97,6 +118,32 @@ class Card:
 
     def write_library(self, shows: list[dict]) -> None:
         self._write("library.json", {"version": VERSION, "shows": shows})
+
+    def settings(self) -> dict | None:
+        """What settings.json holds, or None if it is absent or damaged."""
+        try:
+            return self._read("settings.json")
+        except _Unreadable:
+            return None
+
+    def status(self) -> PlayerStatus | None:
+        """The player's own report, or None if it has not made one."""
+        try:
+            data = self._read("player.json")
+        except _Unreadable:
+            return None
+        if data is None:
+            return None
+        paired, handled = data.get("headphones"), data.get("handled")
+        return PlayerStatus(
+            [Headphones(clean(h["name"], "Unnamed")[:60], h.get("working") is True)
+             for h in (paired if isinstance(paired, list) else [])
+             if isinstance(h, dict) and isinstance(h.get("name"), str)],
+            {k: v for k, v in (handled if isinstance(handled, dict) else {}).items() if _whole(v)})
+
+    def write_settings(self, payload: dict) -> None:
+        self.settings()  # refuses to replace a newer version
+        self._write("settings.json", {"version": VERSION, **payload})
 
     def size(self, path: str) -> int | None:
         """Size of a file given its path relative to /podcasts, or None if absent."""

@@ -15,12 +15,13 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS shows (
     id TEXT PRIMARY KEY, feed_url TEXT NOT NULL, title TEXT NOT NULL,
     folder TEXT NOT NULL UNIQUE COLLATE NOCASE, keep INTEGER NOT NULL DEFAULT 3,
+    enabled INTEGER NOT NULL DEFAULT 1,
     etag TEXT, modified TEXT, error TEXT);
 CREATE TABLE IF NOT EXISTS episodes (
     id TEXT PRIMARY KEY, show_id TEXT NOT NULL REFERENCES shows(id) ON DELETE CASCADE,
     title TEXT NOT NULL, url TEXT NOT NULL, filename TEXT NOT NULL, published TEXT,
     sort_key INTEGER NOT NULL DEFAULT 0, duration_s INTEGER,
-    pinned INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0,
+    pinned INTEGER NOT NULL DEFAULT 0, added INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0,
     finished INTEGER NOT NULL DEFAULT 0, position_s INTEGER NOT NULL DEFAULT 0, error TEXT);
 CREATE INDEX IF NOT EXISTS episodes_by_show ON episodes(show_id, sort_key DESC);
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY);
@@ -49,13 +50,18 @@ class Library:
         if version < 1 and old:  # paths used to be case-sensitive, unlike the card
             with self._db:
                 self._db.execute("ALTER TABLE copies RENAME TO old_copies")
+        for table, column in (("shows", "enabled INTEGER NOT NULL DEFAULT 1"),
+                              ("episodes", "added INTEGER NOT NULL DEFAULT 0")):
+            columns = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
+            if columns and column.split()[0] not in columns:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
         self._db.executescript(_SCHEMA)
         if version < 1:
             with self._db:
                 if old:
                     self._db.execute("INSERT OR IGNORE INTO copies SELECT device_id, path, size, 1 FROM old_copies")
                     self._db.execute("DROP TABLE old_copies")
-                self._db.execute("PRAGMA user_version = 1")
+        self._db.execute("PRAGMA user_version = 2")
 
     def close(self) -> None:
         with self._lock:
@@ -69,11 +75,11 @@ class Library:
 
     def shows(self) -> list[Show]:
         rows = self._run("SELECT * FROM shows ORDER BY title COLLATE NOCASE, id")
-        return [Show(**dict(row)) for row in rows]
+        return [_show(row) for row in rows]
 
     def show(self, id: str) -> Show | None:
         rows = self._run("SELECT * FROM shows WHERE id = ?", (id,))
-        return Show(**dict(rows[0])) if rows else None
+        return _show(rows[0]) if rows else None
 
     def save_feed(self, feed_url: str, feed: Feed) -> Show:
         """Subscribe to a feed, or update it if already subscribed."""
@@ -110,6 +116,9 @@ class Library:
         self._run("UPDATE shows SET keep = MAX(0, MIN(?, keep + ?)) WHERE id = ?",
                   (MAX_KEEP, delta, id))
 
+    def toggle_show(self, id: str) -> None:
+        self._run("UPDATE shows SET enabled = NOT enabled WHERE id = ?", (id,))
+
     def unsubscribe(self, id: str) -> None:
         """Forget a show. Copy records stay so its files are removed at the next sync."""
         self._run("DELETE FROM shows WHERE id = ?", (id,))
@@ -128,8 +137,14 @@ class Library:
     def toggle_pin(self, id: str) -> None:
         self._run("UPDATE episodes SET pinned = NOT pinned, skipped = 0 WHERE id = ?", (id,))
 
-    def toggle_skip(self, id: str) -> None:
-        self._run("UPDATE episodes SET skipped = NOT skipped, pinned = 0 WHERE id = ?", (id,))
+    def set_choice(self, id: str, pinned: bool = False, added: bool = False,
+                   skipped: bool = False) -> None:
+        self._run("UPDATE episodes SET pinned = ?, added = ?, skipped = ? WHERE id = ?",
+                  (pinned, added, skipped, id))
+
+    def clear_progress(self) -> None:
+        """Forget what has been listened to."""
+        self._run("UPDATE episodes SET position_s = 0, finished = 0")
 
     def set_episode_error(self, id: str, error: str | None) -> None:
         self._run("UPDATE episodes SET error = ? WHERE id = ?", (error, id))
@@ -173,8 +188,12 @@ class Library:
         self._run("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, value))
 
 
+def _show(row: sqlite3.Row) -> Show:
+    return Show(**{**dict(row), "enabled": bool(row["enabled"])})
+
+
 def _episode(row: sqlite3.Row) -> Episode:
     values = dict(row)
-    for key in ("pinned", "skipped", "finished"):
+    for key in ("pinned", "added", "skipped", "finished"):
         values[key] = bool(values[key])
     return Episode(**values)
