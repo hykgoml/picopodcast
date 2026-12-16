@@ -15,6 +15,7 @@ import feedparser
 import httpx
 
 SEARCH_URL = "https://itunes.apple.com/search"
+LOOKUP_URL = "https://itunes.apple.com/lookup"
 
 
 class FeedError(Exception):
@@ -44,6 +45,7 @@ class SearchResult:
     title: str
     author: str
     feed_url: str
+    store_id: int | None = None  # Apple's ID, for finding a show whose feed has moved
 
 
 def clean(text: str | None, fallback: str) -> str:
@@ -159,6 +161,15 @@ def search(client: httpx.Client, term: str) -> list[SearchResult]:
         raise FeedError("The podcast directory sent an unreadable reply") from None
     return [SearchResult(clean(r.get("collectionName"), "Untitled"), clean(r.get("artistName"), ""), r["feedUrl"])
             for r in found if r.get("feedUrl")]
+
+
+def current_address(client: httpx.Client, store_id: int) -> str | None:
+    """The feed address Apple's directory lists for a show now."""
+    try:
+        found = _get(client, LOOKUP_URL, params={"id": store_id}).json()["results"]
+        return normalize_url(found[0]["feedUrl"])
+    except (FeedError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return None
 
 
 def read_opml(path: Path) -> list[str]:

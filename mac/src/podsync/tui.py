@@ -9,8 +9,9 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Footer, Input, Label, OptionList, Static
+from textual.widgets import Button, DataTable, Footer, Input, Label, OptionList, SelectionList, Static
 from textual.widgets.option_list import Option
+from textual.widgets.selection_list import Selection
 
 from .audio import AudioError, Stopped
 from .card import CardError
@@ -167,6 +168,32 @@ class AddScreen(ModalScreen[str | Path | None]):
         self.dismiss(self.results[event.option_index].feed_url)
 
 
+class PickScreen(ModalScreen[list[int] | None]):
+    """Choose any number of shows to import."""
+
+    BINDINGS = [("i", "import", "Import"), ("a", "all", "All"), ("n", "none", "None"),
+                ("escape", "dismiss(None)", "Cancel")]
+
+    def __init__(self, choices: list[str]):
+        super().__init__()
+        self.choices = choices
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Label("Import from Apple Podcasts")
+            yield SelectionList(*(Selection(Text(c), n, True) for n, c in enumerate(self.choices)))
+            yield Static("space: select   a: all   n: none   i: import   esc: cancel", markup=False)
+
+    def action_import(self) -> None:
+        self.dismiss(sorted(self.query_one(SelectionList).selected))
+
+    def action_all(self) -> None:
+        self.query_one(SelectionList).select_all()
+
+    def action_none(self) -> None:
+        self.query_one(SelectionList).deselect_all()
+
+
 class PodsyncApp(App):
     TITLE = "podsync"
     ENABLE_COMMAND_PALETTE = False
@@ -182,10 +209,11 @@ class PodsyncApp(App):
     .scroll { height: auto; max-height: 20; overflow-y: auto; }
     .buttons { height: auto; margin-top: 1; }
     .buttons Button { margin-right: 2; }
-    OptionList { height: auto; max-height: 16; }
+    OptionList, SelectionList { height: auto; max-height: 16; }
     """
     BINDINGS = [
         Binding("a", "add", "Add"),
+        Binding("i", "import_apple", "Import"),
         Binding("u", "unsubscribe", "Unsubscribe"),
         Binding("r", "refresh_feeds", "Refresh"),
         Binding("plus,equals_sign", "keep(1)", "Keep more", key_display="+"),
@@ -350,12 +378,32 @@ class PodsyncApp(App):
     def action_add(self) -> None:
         def chosen(answer: str | Path | None) -> None:
             if isinstance(answer, Path):
-                self.run_job(lambda report: self.service.import_opml(answer, report),
-                             lambda r: self.say(f"Added {r[0]} podcasts" + (f", {r[1]} failed" if r[1] else "")))
+                self.run_job(lambda report: self.service.import_opml(answer, report), self.imported)
             elif answer:
                 self.run_job(lambda report: (report("Adding podcast..."), self.service.subscribe(answer))[1],
                              lambda show: self.say(f"Added {show.title}"))
         self.push_screen(AddScreen(self.service), chosen)
+
+    def imported(self, result: tuple[int, list[str]]) -> None:
+        added, failed = result
+        self.say(f"Added {added} podcasts")
+        if failed:
+            self.alert("Could not add: " + ", ".join(failed))
+
+    def action_import_apple(self) -> None:
+        self.run_job(lambda report: (report("Reading Apple Podcasts..."), self.service.apple_shows())[1],
+                     self.choose_apple)
+
+    def choose_apple(self, shows) -> None:
+        if not shows:
+            self.say("Every show you follow in Apple Podcasts is already here")
+            return
+
+        def chosen(picked: list[int] | None) -> None:
+            if picked:
+                wanted = [shows[n] for n in picked]
+                self.run_job(lambda report: self.service.subscribe_all(wanted, report), self.imported)
+        self.push_screen(PickScreen([s.title for s in shows]), chosen)
 
     def action_unsubscribe(self) -> None:
         show = self.service.library.show(self.selected_show() or "")

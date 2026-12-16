@@ -8,12 +8,13 @@ from pathlib import Path
 
 import httpx
 
-from . import audio, feeds, sync, volumes
+from . import apple, audio, feeds, sync, volumes
 from .audio import AudioError, Stopped
 from .card import Card, CardError
 from .feeds import FeedError
 from .library import Library
 from .models import Episode, Show
+from .naming import show_id
 from .selection import choose
 
 Report = Callable[[str], None]
@@ -43,20 +44,40 @@ class Service:
         assert feed is not None  # no validators were sent, so never "unchanged"
         return self.library.save_feed(url, feed)
 
-    def import_opml(self, path: Path, report: Report) -> tuple[int, int]:
-        """Subscribe to every feed in a file. Returns (added, failed)."""
+    def import_opml(self, path: Path, report: Report) -> tuple[int, list[str]]:
         urls = feeds.read_opml(path)
-        added = 0
-        for number, url in enumerate(urls, 1):
+        return self.subscribe_all(
+            [feeds.SearchResult(f"feed {n}", "", url) for n, url in enumerate(urls, 1)], report)
+
+    def subscribe_all(self, shows: list[feeds.SearchResult], report: Report) -> tuple[int, list[str]]:
+        """Subscribe to many shows. Returns how many worked and the names that failed."""
+        failed = []
+        for number, item in enumerate(shows, 1):
             if self.stop.is_set():
                 raise Stopped
-            report(f"Adding feed {number} of {len(urls)}")
+            report(f"Adding {number} of {len(shows)}: {item.title}")
             try:
-                self.subscribe(url)
-                added += 1
-            except FeedError:
-                pass
-        return added, len(urls) - added
+                show = self._subscribe_or_find(item)
+                if item.store_id:
+                    self.library.set_meta(f"apple:{item.store_id}", show.id)
+            except FeedError as error:
+                failed.append(f"{item.title} ({error})")
+        return len(shows) - len(failed), failed
+
+    def _subscribe_or_find(self, item: feeds.SearchResult) -> Show:
+        try:
+            return self.subscribe(item.feed_url)
+        except FeedError:
+            moved = feeds.current_address(self.client, item.store_id) if item.store_id else None
+            if moved is None or moved == item.feed_url:
+                raise
+            return self.subscribe(moved)
+
+    def apple_shows(self) -> list[feeds.SearchResult]:
+        """Shows followed in Apple Podcasts that are not subscribed to here."""
+        known = {show.id for show in self.library.shows()}
+        return [show for show in apple.followed() if show_id(show.feed_url) not in known
+                and self.library.get_meta(f"apple:{show.store_id}") not in known]
 
     def search(self, term: str) -> list[feeds.SearchResult]:
         return feeds.search(self.client, term)

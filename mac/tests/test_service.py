@@ -127,7 +127,8 @@ def test_opml_counts_failures(service, web, tmp_path):
     web.broken.add("/bad")
     file = tmp_path / "s.opml"
     file.write_text('<opml><body><outline xmlUrl="https://pod/two"/><outline xmlUrl="https://pod/bad"/></body></opml>')
-    assert service.import_opml(file, quiet) == (1, 1)
+    added, failed = service.import_opml(file, quiet)
+    assert added == 1 and failed == ["feed 2 (Server returned HTTP 500)"]
 
 
 def test_only_remembered_players_are_found(tmp_path):
