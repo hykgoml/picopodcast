@@ -227,6 +227,20 @@ def test_damaged_device_file(world, text):
         world.card.set_up()
 
 
+def test_progress_survives_a_power_cut_while_saving(tmp_path):
+    card = Card(tmp_path)
+    card.base.mkdir()
+    entry = {"version": 1, "cleared": 0, "episodes": {"a": {"position_s": 5, "finished": False}}}
+    (card.base / "progress.new").write_text(json.dumps(entry))
+    assert card.progress() == ([("a", 5, False)], None)
+    (card.base / "progress.new").write_text("{")
+    assert card.progress() == ([], None)
+    (card.base / "progress.new").write_text(json.dumps(entry))
+    entry["episodes"]["a"]["position_s"] = 9
+    (card.base / "progress.json").write_text(json.dumps(entry))
+    assert card.progress() == ([("a", 9, False)], None)
+
+
 def test_progress(world):
     assert world.card.progress() == ([], None)
     file = world.card.base / "progress.json"

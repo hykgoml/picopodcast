@@ -95,6 +95,11 @@ class Card:
         """
         try:
             data = self._read("progress.json")
+            if data is None:  # the player may have lost power just before renaming this
+                try:
+                    data = self._read("progress.new")
+                except _Unreadable:
+                    pass
         except _Unreadable:
             return [], "The player's saved positions are damaged and were ignored"
         if data and data.get("cleared", 0) != cleared:
