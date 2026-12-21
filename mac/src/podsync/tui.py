@@ -132,6 +132,7 @@ class PodsyncApp(App):
     #filter { display: none; }
     #filter.open { display: block; }
     #totals, #sent, #message, #player { height: 1; padding: 0 1; }
+    #message { height: auto; }
     #player { color: $text-muted; }
     ModalScreen { align: center middle; }
     .dialog { width: 80%; max-width: 100; height: auto; max-height: 90%; border: round $accent;
@@ -630,9 +631,10 @@ class PodsyncApp(App):
         if result is None:
             self.waiting = True
             if self.service.library.devices():
-                self.say("Episodes are ready. Connect the player to finish, or press s to cancel.")
+                self.say("Nothing is on the player yet. Connect it to copy the episodes, or press s to cancel. "
+                         "New card? Press 3, then d, to set it up.")
             else:
-                self.say("Episodes are ready. Connect the player and press d to set it up.")
+                self.say("Nothing is on the player yet. Connect its card, then press 3 and d to set it up.")
             return
         if self.dialog_open():
             self.waiting = True  # the player check starts again once the dialog closes

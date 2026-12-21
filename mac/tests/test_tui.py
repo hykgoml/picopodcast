@@ -209,11 +209,22 @@ async def test_waits_for_player_then_continues(app, root):
         away = root.rename(root.with_name("away"))
         await pilot.press("s")
         await until(pilot, lambda: app.waiting)
+        assert message(app).startswith("Nothing is on the player yet.") and "Press 3, then d" in message(app)
         away.rename(root)
         app.check_player()
         await until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
         await pilot.press("y")
         await until(pilot, lambda: message(app) == "Synced.")
+
+
+async def test_says_how_to_set_up_the_first_card(library, web, tmp_path):
+    app = PodsyncApp(Service(library, web.client, tmp_path / "cache"))
+    async with app.run_test(size=(60, 24)) as pilot:
+        await add_by_url(app, pilot)
+        await pilot.press("s")
+        await until(pilot, lambda: app.waiting)
+        assert "press 3 and d to set it up" in message(app)
+        assert app.query_one("#message").size.height == 2  # all of it shows
 
 
 async def test_quit_while_busy_asks(app):
