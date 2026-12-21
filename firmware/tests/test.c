@@ -6,6 +6,7 @@
 #include <string.h>
 #include "decoder.h"
 #include "known.h"
+#include "light.h"
 
 static uint8_t *file;
 static uint32_t file_size;
@@ -116,9 +117,42 @@ static void test_known(void) {
     assert(!known_valid(&k, sizeof k));
 }
 
+// How long the light is lit in the next so many ms, looking every 20 ms as the player does
+static uint32_t light_clock = 1000;
+static uint32_t lit_ms(light_facts_t facts, light_t color, uint32_t ms) {
+    uint32_t lit = 0;
+    for (uint32_t i = 0; i < ms; i += 20, light_clock += 20) {
+        light_t shown = light_now(facts, light_clock);
+        assert(shown == LIGHT_OFF || shown == color);
+        if (shown == color) lit += 20;
+    }
+    return lit;
+}
+
+static void test_light(void) {
+    light_facts_t looking = {.looking = true}, idle = {0}, connected = {.connected = true};
+    light_facts_t playing = {.connected = true, .playing = true}, watched = playing, no_card = {.card_trouble = true};
+    watched.screen_on = true;
+    assert(lit_ms(idle, LIGHT_OFF, 5000) == 5000);
+    assert(lit_ms(looking, LIGHT_BLUE, 8000) == 2000);
+    assert(lit_ms(idle, LIGHT_BLUE, 3000) > 500);   // blinks on between tries
+    assert(lit_ms(looking, LIGHT_BLUE, 1000) == 0); // without starting the blink again
+    assert(lit_ms(idle, LIGHT_BLUE, 4000) > 0 && lit_ms(idle, LIGHT_OFF, 4000) == 4000); // gave up
+    assert(lit_ms(connected, LIGHT_BLUE, 10000) == 2000);
+    assert(lit_ms(watched, LIGHT_OFF, 10000) == 10000);
+    assert(lit_ms(playing, LIGHT_GREEN, 12000) == 180);
+    assert(lit_ms(connected, LIGHT_OFF, 10000) == 10000);
+    assert(lit_ms(no_card, LIGHT_ORANGE, 5000) == 5000);
+    no_card.connected = true;
+    assert(light_now(no_card, light_clock) == LIGHT_BLUE); // connecting shows even without a card
+    light_clock += 2000;
+    assert(lit_ms(no_card, LIGHT_ORANGE, 5000) == 5000);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 3);
     test_known();
+    test_light();
     test_decoder(argv[1], argv[2]);
     puts("ok");
 }

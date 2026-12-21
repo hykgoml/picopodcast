@@ -56,7 +56,7 @@ int main(int count, char **words) {
             static char text[2048];
             card_headphones_t headphones[] = {{"Ear\"Fun\\ \xC3\xA9", true}, {"Cut \xC3", false}};
             uint32_t handled[] = {1, 2, 3};
-            int settings[] = {10, 45, 60, 50, 0, 0, 15};
+            int settings[] = {10, 45, 60, 50, 0, 0, 15, 2};
             assert(card_player_json(text, sizeof text, headphones, 2, handled, settings, 65));
             assert(!card_player_json(text, 100, headphones, 2, handled, settings, 65));
             assert(card_player_json(text, sizeof text, headphones, 2, handled, settings, 65));

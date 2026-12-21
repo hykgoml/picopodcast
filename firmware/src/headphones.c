@@ -9,6 +9,7 @@
 
 #define RATE 44100
 #define TICK_MS 100
+#define VOLUME_SETTLE_MS 1000
 #define SEND_MS 10
 #define SEARCH_UNITS 8 // of 1.28 s
 #define CONNECT_TIMEOUT_MS 20000
@@ -68,6 +69,9 @@ static bool packet_waiting;
 static uint32_t rtp_time;
 static uint64_t started_us, produced;
 static uint32_t delays, headset_volume = 255;
+static int wanted_volume; // percent
+static bool volume_waiting, volume_works;
+static uint32_t volume_sent_at;
 
 static uint32_t now_ms(void) { return btstack_run_loop_get_time_ms(); }
 
@@ -216,6 +220,7 @@ static void gone(uint8_t status) {
     a2dp_cid = avrcp_cid = 0;
     stream_open = changing = announced = false;
     headset_volume = 255;
+    volume_works = false;
     gap_set_bondable_mode(0);
     enter(IDLE);
     if (was_connected) {
@@ -343,6 +348,13 @@ static void update_stream(void) {
     changing_since = now_ms();
     if (status) printf("! Could not change the stream (0x%02x)\n", status);
 }
+
+void headphones_set_volume(int percent) {
+    if (percent != wanted_volume) volume_waiting = true;
+    wanted_volume = percent;
+}
+
+bool headphones_volume_works(void) { return volume_works; }
 
 void headphones_sound(bool on) {
     want_sound = on;
@@ -549,9 +561,11 @@ static void on_avrcp(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t s
         avrcp_cid = avrcp_subevent_connection_established_get_avrcp_cid(packet);
         avrcp_target_support_event(avrcp_cid, AVRCP_NOTIFICATION_EVENT_PLAYBACK_STATUS_CHANGED);
         avrcp_controller_enable_notification(avrcp_cid, AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED);
+        volume_waiting = true;
         break;
     case AVRCP_SUBEVENT_CONNECTION_RELEASED:
         avrcp_cid = 0;
+        volume_works = false;
         break;
     default:
         break;
@@ -582,8 +596,17 @@ static void on_headset(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t
     (void)channel;
     (void)size;
     if (type != HCI_EVENT_PACKET || hci_event_packet_get_type(packet) != HCI_EVENT_AVRCP_META) return;
-    if (packet[2] == AVRCP_SUBEVENT_NOTIFICATION_VOLUME_CHANGED)
+    if (packet[2] == AVRCP_SUBEVENT_SET_ABSOLUTE_VOLUME_RESPONSE) {
+        volume_works = avrcp_subevent_set_absolute_volume_response_get_command_type(packet) == AVRCP_CTYPE_RESPONSE_ACCEPTED;
+        if (volume_works) headset_volume = avrcp_subevent_set_absolute_volume_response_get_absolute_volume(packet) & 0x7F;
+    } else if (packet[2] == AVRCP_SUBEVENT_NOTIFICATION_VOLUME_CHANGED) {
+        uint32_t before = headset_volume;
         headset_volume = avrcp_subevent_notification_volume_changed_get_absolute_volume(packet);
+        // Soon after a change from here, it is only the headphones rounding it to one of their steps
+        if (!volume_works || volume_waiting || now_ms() - volume_sent_at < VOLUME_SETTLE_MS || headset_volume == before) return;
+        wanted_volume = (int)(headset_volume * 100 + 63) / 127;
+        callbacks->volume(wanted_volume);
+    }
 }
 
 static void tick(btstack_timer_source_t *timer) {
@@ -616,6 +639,11 @@ static void tick(btstack_timer_source_t *timer) {
             asked_since = state_since;
             if (!avrcp_cid) avrcp_connect(peer, &avrcp_cid); // for the buttons
             if (i >= 0 && !known.devices[i].name[0]) gap_remote_name_request(peer, 0, 0);
+        }
+        if (volume_waiting && avrcp_cid && // refused while another command is under way, so it tries again
+            avrcp_controller_set_absolute_volume(avrcp_cid, (uint8_t)((wanted_volume * 127 + 50) / 100)) == ERROR_CODE_SUCCESS) {
+            volume_waiting = false;
+            volume_sent_at = now_ms();
         }
         update_stream();
         break;
@@ -796,6 +824,7 @@ void headphones_print_status(void) {
     printf("Headphones: %s%s%s\n", names[state], state >= CONNECTING ? " " : "", state >= CONNECTING ? name_of(peer) : "");
     if (state == CONNECTED) {
         printf("Sound: %s, radio delays: %" PRIu32 "\n", streaming ? "sending" : "paused", delays);
-        if (headset_volume != 255) printf("Volume set on the headphones: %" PRIu32 "%%\n", headset_volume * 100 / 127);
+        if (headset_volume != 255) printf("Volume on the headphones: %" PRIu32 "%%, %s\n", (headset_volume * 100 + 63) / 127,
+                                          volume_works ? "set by the player" : "separate from the player's");
     }
 }

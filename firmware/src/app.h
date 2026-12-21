@@ -21,3 +21,4 @@ void app_print_episodes(void);
 void app_chime(void);
 void app_stay_paused(void); // do not carry on by itself at the next connection
 void app_print_status(void);
+bool app_card_trouble(void); // the card is missing or cannot be read

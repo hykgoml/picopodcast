@@ -66,7 +66,8 @@ static void note_place(uint32_t wait_ms) {
     save_place(wait_ms);
 }
 
-static void set_gain(int percent) {
+// For headphones that do not let the player set their volume, the sound itself is made quieter
+static void set_volume(int percent) {
     volume = percent;
     gain = volume * volume * 32768 / 10000; // hearing is not linear
     save_player();
@@ -78,7 +79,8 @@ static void print_time(uint32_t ms) { printf("%" PRIu32 ":%02" PRIu32, ms / 6000
 
 void app_set_volume(int percent) {
     int most = ui_setting(SET_MAX_VOLUME);
-    set_gain(percent < 0 ? 0 : percent > most ? most : percent);
+    set_volume(percent < 0 ? 0 : percent > most ? most : percent);
+    headphones_set_volume(volume);
 }
 
 static void set_sleep(void) {
@@ -168,7 +170,8 @@ static void next_audio(int16_t *out, int samples) {
     } else {
         memset(out, 0, (size_t)samples * sizeof *out);
     }
-    for (int i = 0; i < samples; i++) out[i] = (int16_t)(out[i] * gain >> 15);
+    int32_t scale = headphones_volume_works() && volume ? 32768 : gain;
+    for (int i = 0; i < samples; i++) out[i] = (int16_t)(out[i] * scale >> 15);
 }
 
 static void on_button(button_t button) {
@@ -195,6 +198,11 @@ static void on_connected(bool connected, bool newly_paired) {
     }
 }
 
+static void on_volume(int percent) {
+    if (percent > ui_setting(SET_MAX_VOLUME)) app_set_volume(percent); // back down to the most allowed
+    else set_volume(percent);
+}
+
 static const char *card_note(void) {
     switch (card_state) {
     case CARD_READY: return NULL;
@@ -204,6 +212,10 @@ static const char *card_note(void) {
     case CARD_VERSION: return "Player needs updating";
     default: return "Sync the card again";
     }
+}
+
+bool app_card_trouble(void) {
+    return looked && card_state != CARD_READY && card_state != CARD_EMPTY && card_state != CARD_VERSION;
 }
 
 void app_print_status(void) {
@@ -240,7 +252,7 @@ void app_stay_paused(void) { resume_on_connect = false; }
 bool app_toggle_repeat(void) { return repeat = !repeat; }
 
 void app_init(void) {
-    set_gain(volume);
+    app_set_volume(volume);
     player_start();
 }
 
@@ -465,7 +477,7 @@ void app_play_clip(void) {
     app_play(true);
 }
 
-const headphones_callbacks_t app_headphones = {next_audio, on_button, on_connected};
+const headphones_callbacks_t app_headphones = {next_audio, on_button, on_connected, on_volume};
 
 // What the screens show
 

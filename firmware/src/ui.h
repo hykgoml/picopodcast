@@ -23,7 +23,9 @@ typedef struct {
 typedef enum { EARBUDS_OFF, EARBUDS_SEARCHING, EARBUDS_CONNECTING, EARBUDS_PAIRING, EARBUDS_CONNECTED } ui_earbuds_state_t;
 
 typedef enum {
-    SET_SKIP_BACK, SET_SKIP_FORWARD, SET_MAX_VOLUME, SET_BRIGHTNESS, SET_SCREEN_OFF, SET_AUTOPLAY, SET_SLEEP, SETTINGS
+    SET_SKIP_BACK, SET_SKIP_FORWARD, SET_MAX_VOLUME, SET_BRIGHTNESS, SET_SCREEN_OFF, SET_AUTOPLAY, SET_SLEEP,
+    SET_LIGHT, // 0 off, 1 low, 2 high
+    SETTINGS
 } ui_setting_t;
 
 // What the screens need from the rest of the player. Actions that can fail return

@@ -19,7 +19,7 @@ set_source_files_properties(${CMAKE_BINARY_DIR}/clip.S PROPERTIES OBJECT_DEPENDS
 
 add_executable(player
     src/main.c src/app.c src/headphones.c src/player.c src/decoder.c src/known.c
-    src/ui.c src/gfx.c src/font_data.c src/display.c src/platform.c
+    src/ui.c src/gfx.c src/font_data.c src/display.c src/light.c src/platform.c
     src/card.c src/json.c src/disk.c src/sd.c src/sd_port.c third_party/fatfs/ff.c third_party/fatfs/ffunicode.c ${CMAKE_BINARY_DIR}/clip.S)
 target_include_directories(player PRIVATE src)
 target_include_directories(player SYSTEM PRIVATE third_party third_party/fatfs)

@@ -47,8 +47,9 @@ static const struct {
     [SET_SCREEN_OFF] = {"Screen off", "s", "Never", {10, 15, 30, 60, 120, 0}, 6},
     [SET_AUTOPLAY] = {"Autoplay", NULL, "Off", {0, 1}, 2},
     [SET_SLEEP] = {"Sleep timer", "m", "Off", {0, 15, 30, 45, 60, 90}, 6},
+    [SET_LIGHT] = {"Status light", NULL, "Off", {0, 1, 2}, 3},
 };
-static int values[SETTINGS] = {15, 30, 80, 75, 30, 1, 0};
+static int values[SETTINGS] = {15, 30, 80, 75, 120, 1, 0, 1};
 
 int ui_setting(ui_setting_t setting) { return values[setting]; }
 
@@ -73,6 +74,7 @@ static void change_setting(ui_setting_t setting) {
 static void setting_text(ui_setting_t setting, char *to, size_t size) {
     int value = values[setting];
     if (value == 0 && settings[setting].zero) snprintf(to, size, "%s", settings[setting].zero);
+    else if (setting == SET_LIGHT) snprintf(to, size, "%s", value == 1 ? "Low" : "High");
     else if (!settings[setting].unit) snprintf(to, size, "On");
     else snprintf(to, size, "%d%s", value, settings[setting].unit);
 }

@@ -95,7 +95,7 @@ def test_volume_buttons() -> None:
     assert 40 <= p.volume <= 60
     p.press("-", 5000)
     assert p.volume == 0
-    p.wait(31000)
+    p.wait(121000)
     assert not p.awake
     p.press("++")
     assert p.volume == 10 and not p.awake  # works in a pocket
@@ -109,7 +109,9 @@ def test_volume_buttons() -> None:
 def test_screen_sleeps_and_first_press_only_wakes() -> None:
     p = Player()
     before = p.image()
-    p.wait(30100)
+    p.wait(119000)
+    assert p.awake
+    p.wait(1100)
     assert not p.awake
     p.press("A")
     assert p.awake and same(before, p.image())
@@ -118,7 +120,7 @@ def test_screen_sleeps_and_first_press_only_wakes() -> None:
 def test_playing_press_that_wakes_does_not_skip() -> None:
     p = Player()
     p.press("YAAA")
-    p.wait(31000)
+    p.wait(121000)
     assert not p.awake
     p.press("X")
     assert p.awake and p.number("fake_skips") == 0

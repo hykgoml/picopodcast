@@ -7,5 +7,5 @@ trap 'rm -rf "$tmp"' EXIT
 tools/make_clip.sh "$tmp/clip.mp3"
 ffmpeg -nostdin -v error -i "$tmp/clip.mp3" -f s16le "$tmp/clip.raw"
 cc -std=c11 -g -O1 -Wall -Wextra -fsanitize=address,undefined -Isrc -isystem third_party \
-    tests/test.c src/decoder.c src/known.c -o "$tmp/test"
+    tests/test.c src/decoder.c src/known.c src/light.c -o "$tmp/test"
 "$tmp/test" "$tmp/clip.mp3" "$tmp/clip.raw"

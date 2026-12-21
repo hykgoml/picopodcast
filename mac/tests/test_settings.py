@@ -3,11 +3,16 @@ import json
 import pytest
 
 from podsync.card import Card, CardError
-from podsync.settings import SETTINGS, Settings
+from podsync.settings import BY_KEY, SETTINGS, Settings
 
 
 def test_defaults_are_choices():
     assert all(s.default in s.choices for s in SETTINGS)
+
+
+def test_text():
+    assert [BY_KEY["status_light"].text(v) for v in (0, 1, 2)] == ["Off", "Low", "High"]
+    assert BY_KEY["screen_timeout_s"].text(0) == "Never" and BY_KEY["autoplay"].text(True) == "On"
 
 
 def test_change_stops_at_the_ends(library):

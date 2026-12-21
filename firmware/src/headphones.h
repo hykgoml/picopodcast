@@ -14,10 +14,14 @@ typedef struct {
     void (*audio)(int16_t *mono, int samples); // asks for the next samples
     void (*button)(button_t button);           // pressed on the headphones
     void (*connected)(bool connected, bool newly_paired);
+    void (*volume)(int percent);               // changed on the headphones
 } headphones_callbacks_t;
 
 void headphones_start(const headphones_callbacks_t *callbacks);
 void headphones_sound(bool on); // whether there is sound to send
+
+void headphones_set_volume(int percent); // kept, and sent whenever headphones can take it
+bool headphones_volume_works(void);      // the headphones apply it; if not, the player must
 
 bool headphones_ready(void); // Bluetooth has started, so the rest can be used
 bool headphones_connected(void);

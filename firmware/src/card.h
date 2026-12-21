@@ -11,7 +11,7 @@
 #define CARD_SHOWS 200
 #define CARD_EPISODES 1000
 #define CARD_TEXT 65536
-#define CARD_SETTINGS 7 // in the order of ui_setting_t
+#define CARD_SETTINGS 8 // in the order of ui_setting_t
 
 typedef enum {
     CARD_NONE,        // no card, or it stopped answering

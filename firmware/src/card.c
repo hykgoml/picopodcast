@@ -19,7 +19,8 @@ static FIL audio;
 static bool audio_open;
 
 static const char *const setting_names[CARD_SETTINGS] = {
-    "skip_back_s", "skip_forward_s", "max_volume", "brightness", "screen_timeout_s", "autoplay", "sleep_timer_min"};
+    "skip_back_s", "skip_forward_s", "max_volume", "brightness", "screen_timeout_s", "autoplay", "sleep_timer_min",
+    "status_light"};
 static const char *const request_names[REQUESTS] = {"pair_headphones", "forget_headphones", "clear_progress"};
 
 // Reading JSON files

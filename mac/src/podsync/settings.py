@@ -20,10 +20,13 @@ class Setting:
     default: int | bool
     unit: str = ""
     zero: str = ""  # shown instead of 0
+    names: tuple = ()  # shown instead of the numbers
 
     def text(self, value: int | bool) -> str:
         if isinstance(value, bool):
             return "On" if value else "Off"
+        if self.names:
+            return self.names[self.choices.index(value)]
         return self.zero if value == 0 and self.zero else f"{value}{self.unit}"
 
 
@@ -32,9 +35,10 @@ SETTINGS = (
     Setting("skip_forward_s", "Skip forward", (10, 15, 30, 45, 60, 90), 30, " s"),
     Setting("max_volume", "Maximum volume", tuple(range(20, 101, 10)), 80, "%"),
     Setting("brightness", "Screen brightness", (10, 25, 50, 75, 100), 75, "%"),
-    Setting("screen_timeout_s", "Screen turns off after", (10, 15, 30, 60, 120, 0), 30, " s", "Never"),
+    Setting("screen_timeout_s", "Screen turns off after", (10, 15, 30, 60, 120, 0), 120, " s", "Never"),
     Setting("autoplay", "Play next episode automatically", (False, True), True),
     Setting("sleep_timer_min", "Sleep timer", (0, 15, 30, 45, 60, 90), 0, " min", "Off"),
+    Setting("status_light", "Status light", (0, 1, 2), 1, names=("Off", "Low", "High")),
 )
 BY_KEY = {setting.key: setting for setting in SETTINGS}
 

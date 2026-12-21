@@ -13,8 +13,10 @@
 #define PIN_CLOCK 18
 #define PIN_DATA 19
 #define PIN_LIGHT 20
-static const uint8_t button_pins[] = {12, 13, 14, 15, 4, 5}; // the last two are the volume buttons
+static const uint8_t button_pins[] = {12, 13, 14, 15, 1, 4}; // the last two are louder and quieter
 static const uint8_t led_pins[3] = {6, 7, 8};
+
+#define LED_OFF 65535 // always high
 
 static int channel;
 
@@ -40,9 +42,10 @@ void display_init(void) {
         gpio_pull_up(button_pins[i]);
     }
     for (int i = 0; i < 3; i++) { // the colored light is off when high
-        gpio_init(led_pins[i]);
-        gpio_put(led_pins[i], 1);
-        gpio_set_dir(led_pins[i], GPIO_OUT);
+        pwm_set_wrap(pwm_gpio_to_slice_num(led_pins[i]), LED_OFF - 1);
+        pwm_set_gpio_level(led_pins[i], LED_OFF);
+        pwm_set_enabled(pwm_gpio_to_slice_num(led_pins[i]), true);
+        gpio_set_function(led_pins[i], GPIO_FUNC_PWM);
     }
     gpio_init(PIN_SELECT);
     gpio_put(PIN_SELECT, 1);
@@ -103,6 +106,17 @@ void display_send(void) {
 
 void display_light(int percent) {
     pwm_set_gpio_level(PIN_LIGHT, (uint16_t)(percent * percent * 65535 / 10000)); // sight is not linear
+}
+
+void display_led(light_t color, int level) {
+    // How much of the time red, green and blue are lit, out of 65,535, at the high level.
+    // Green looks far brighter than the others, so it gets less.
+    static const uint16_t colors[LIGHTS][3] = {
+        [LIGHT_BLUE] = {0, 0, 12000}, [LIGHT_GREEN] = {0, 6000, 0}, [LIGHT_ORANGE] = {12000, 3000, 0}};
+    for (int i = 0; i < 3; i++) {
+        int lit = level == 0 ? 0 : level == 1 ? colors[color][i] / 8 : colors[color][i];
+        pwm_set_gpio_level(led_pins[i], (uint16_t)(LED_OFF - lit));
+    }
 }
 
 bool display_button(int key) { return !gpio_get(button_pins[key]); }

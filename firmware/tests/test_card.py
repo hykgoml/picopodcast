@@ -79,7 +79,8 @@ def fill(root: Path, clip: Path, shows=SHOWS) -> None:
     card.set_up()
     card.write_library(shows)
     card.write_settings({"settings": {"skip_back_s": 30, "skip_forward_s": 45, "max_volume": 70, "brightness": 50,
-                                      "screen_timeout_s": 0, "autoplay": False, "sleep_timer_min": 15},
+                                      "screen_timeout_s": 0, "autoplay": False, "sleep_timer_min": 15,
+                                      "status_light": 0},
                          "requests": {"pair_headphones": 1, "forget_headphones": 0, "clear_progress": 0}})
     for show in shows:
         for e in show["episodes"]:
@@ -133,7 +134,7 @@ def test_reads_what_the_mac_wrote() -> None:
         assert f"episode {IDS[0]} 2026-12-11 54 0 0 The \"Flight\" Before\n" in out
         assert f"episode {IDS[1]} 0-0-0 0 0 0 Undated\n" in out
         assert f" {'x' * 120}\n" in out
-        assert "requests 1 0 0\nmac 30 45 70 50 0 0 15\nseen -1" in out
+        assert "requests 1 0 0\nmac 30 45 70 50 0 0 15 0\nseen -1" in out
         assert "writes 0" in out  # only looking changes nothing
 
 
@@ -150,7 +151,7 @@ def test_mac_reads_what_the_player_wrote() -> None:
     image = copy(base, "saved.img")
     out = player(image, "load", "at", 0, 25, 0, "at", 2, 0, 1, "save", "player", "save", "insert", "load", "show")
     assert f"current {IDS[2]}" in out and f"{IDS[0]} 2026-12-11 54 25 0" in out and f"{IDS[2]} 2026-12-11 54 0 1" in out
-    assert "seen 30 45 70 50 0 0 15\nown 10 45 60 50 0 0 15" in out and "volume 65" in out, out
+    assert "seen 30 45 70 50 0 0 15 0\nown 10 45 60 50 0 0 15 2" in out and "volume 65" in out, out
     check_disk(image)
     with mounted(image) as root:
         card = Card(root)
@@ -270,8 +271,8 @@ LIST = [{"id": "a" * 16, "title": "One", "episodes": [episode(IDS[0], "First", "
                                                       episode(IDS[1], "Second", "One/b.mp3"),
                                                       episode(IDS[2], "Third", "One/c.mp3")]},
         {"id": "b" * 16, "title": "Two", "episodes": [episode(IDS[3], "Other", "Two/d.mp3")]}]
-EASY = {"skip_back_s": 15, "skip_forward_s": 30, "max_volume": 80, "brightness": 75, "screen_timeout_s": 30,
-        "autoplay": True, "sleep_timer_min": 0}
+EASY = {"skip_back_s": 15, "skip_forward_s": 30, "max_volume": 80, "brightness": 75, "screen_timeout_s": 120,
+        "autoplay": True, "sleep_timer_min": 0, "status_light": 1}
 
 
 def easy(name: str, requests=(0, 0, 0), **settings) -> Path:
@@ -289,7 +290,7 @@ def send(root: Path, requests=(0, 0, 0), **settings) -> None:
 
 def use(image: Path, *words) -> list[str]:
     out = run(whole, image, *words)
-    return [line.split(" ", 1)[1] for line in out.splitlines() if line.startswith(("now ", "extra "))]
+    return [line.split(" ", 1)[1] for line in out.splitlines() if line.startswith(("now ", "extra ", "sent "))]
 
 
 def test_play_and_carry_on_after_losing_power() -> None:
@@ -385,6 +386,26 @@ def test_earbuds_lost_and_back() -> None:
     said = use(easy("buds.img"), "wait", 2000, "press", "YAAA", "wait", 4000, "off", "wait", 5000, "now", "on", "wait", 1000,
                "now")
     assert "paused|4 of" in said[0] and "playing|5 of" in said[1], said
+
+
+def test_volume_is_shared_with_the_earbuds() -> None:
+    def heard(line: str) -> tuple[int, int]:
+        sent, loudest = re.fullmatch(r"(-?\d+) loudest (\d+)", line).groups()
+        return int(sent), int(loudest)
+
+    start = ("wait", 2000, "press", "YAAA", "wait", 1000)
+    # Earbuds that do not take a volume: the sound itself gets quieter
+    alone = [heard(line) for line in use(easy("alone.img"), *start, "sent", "press", "----", "sent")]
+    assert alone[0][0] == 70 and alone[1][0] == 50 and 0 < alone[1][1] < alone[0][1], alone
+    # Earbuds that do: they get the number and the sound stays whole
+    image = easy("linked.img")
+    said = use(image, "linked", *start, "sent", "press", "----", "sent", "touch", 35, "now", "sent",
+               "touch", 100, "now", "sent", "wait", 3000)
+    first, second, turned_down, third, turned_up, fourth = said
+    assert heard(first)[0] == 70 and heard(second)[0] == 50 and heard(first)[1] > alone[0][1], said
+    assert "vol 35" in turned_down and heard(third)[0] == 50, said  # not sent back to them
+    assert "vol 80" in turned_up and heard(fourth)[0] == 80, said  # held at the maximum
+    assert "vol 80" in use(image, "wait", 2000, "now")[0]
 
 
 def test_idle_player_leaves_the_card_alone() -> None:

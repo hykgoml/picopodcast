@@ -4,8 +4,8 @@ For the Raspberry Pi Pico 2 W with a Pimoroni Pico Display Pack 2.0. It pairs wi
 Bluetooth headphones and plays the podcasts the Mac app put on its card, using the screen
 and buttons or by typing over USB.
 
-The display driver and the card driver have not been tried on real hardware yet. To put
-podcasts on the card, use a card reader on the Mac; the player does not appear as a USB
+The display and reading the card work on real hardware; saving to the card has not been tried
+there yet. To put podcasts on the card, use a card reader on the Mac; the player does not appear as a USB
 drive yet.
 
 ## The card
@@ -44,9 +44,21 @@ works without them.
 
 | Button | Pin |
 |---|---|
-| Louder | GP4 (physical pin 6) |
-| Quieter | GP5 (physical pin 7) |
-| Ground for both | GND (physical pin 8) |
+| Louder | GP1 (physical pin 2) |
+| Quieter | GP4 (physical pin 6) |
+| Ground for both | GND (physical pin 3 or 8) |
+
+## Status light
+
+The colored light beside the screen. Settings turns it off, low or high, and typing `light`
+shows each color.
+
+| Light | Meaning |
+|---|---|
+| Blue, blinking slowly | Looking for the earbuds |
+| Blue for 2 seconds | Earbuds connected |
+| Orange | The card is missing or cannot be read |
+| Green, a short blink every 4 seconds | Playing with the screen off |
 
 ## On the Mac
 
@@ -63,6 +75,7 @@ works without them.
 | `main.c` | Startup, the main loop, typed commands |
 | `app.c` | Play, pause and volume; connects the parts below |
 | `ui.c` | Screens, buttons and settings |
+| `light.c` | What the status light shows |
 | `gfx.c` | Drawing text, digits and boxes |
 | `display.c` | The display, backlight and buttons |
 | `headphones.c` | Finding, pairing, reconnecting, sending sound |

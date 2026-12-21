@@ -127,6 +127,23 @@ void headphones_connect(int i) { (void)i; }
 void headphones_disconnect(void) { searching = connected = false; }
 void headphones_forget(int i) { assert(i == 0); paired = 0; connected = false; forgotten++; }
 void headphones_print_status(void) {}
+static int sent_volume = -1;
+static bool takes_volume;
+void headphones_set_volume(int percent) { sent_volume = percent; }
+bool headphones_volume_works(void) { return takes_volume; }
+
+static int loudest(void) { // of the next 5 seconds of sound, on the earbuds' side
+    static int16_t sound[882];
+    int most = 0;
+    for (int i = 0; i < 250; i++) {
+        clock_now += 20;
+        app_tick();
+        app_headphones.audio(sound, 882);
+        second_core();
+        for (int k = 0; k < 882; k++) if (abs(sound[k]) > most) most = abs(sound[k]);
+    }
+    return most;
+}
 
 static void wait_ms(uint32_t ms) {
     static int16_t sound[882];
@@ -164,6 +181,9 @@ int main(int count, char **words) {
         else if (!strcmp(word, "unpaired")) paired = 0, connected = false;
         else if (!strcmp(word, "off")) { connected = false; app_headphones.connected(false, false); }
         else if (!strcmp(word, "on")) { connected = true; app_headphones.connected(true, false); }
+        else if (!strcmp(word, "linked")) takes_volume = true;
+        else if (!strcmp(word, "touch")) app_headphones.volume(atoi(words[++i])); // volume changed on the earbuds
+        else if (!strcmp(word, "sent")) printf("sent %d loudest %d\n", sent_volume, loudest());
         else if (!strcmp(word, "pull")) fake.present = false;
         else if (!strcmp(word, "insert")) { fake.present = true; fake_power(); }
         else if (!strcmp(word, "setting")) { // number, value

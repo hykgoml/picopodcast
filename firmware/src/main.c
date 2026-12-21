@@ -8,12 +8,15 @@
 #include "display.h"
 #include "gfx.h"
 #include "hardware/watchdog.h"
+#include "light.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 
 static uint32_t draws, draw_us, longest_draw_us;
 static const char key_names[] = "abxy+-";
 static uint32_t typed_until[KEYS]; // keys held down by typing
+static light_t light_shown;
+static uint32_t light_test_at; // when the light test began, or 0
 
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
@@ -21,6 +24,8 @@ static void print_status(void) {
     app_print_status();
     printf("Screen: %s, drawn %" PRIu32 " times, last %" PRIu32 " us, longest %" PRIu32 "\n",
            ui_awake() ? "on" : "off", draws, draw_us, longest_draw_us);
+    static const char *const colors[LIGHTS] = {"off", "blue", "green", "orange"};
+    printf("Status light: %s right now, setting %d\n", colors[light_shown], ui_setting(SET_LIGHT));
 }
 
 // Prints the screen as runs of one color, for checking it without a display.
@@ -49,6 +54,7 @@ static void print_help(void) {
            "volume 70       0 to 100 (70 is normal)\n"
            "key a [700]     press a, b, x, y, + or -, for so many ms\n"
            "screen          print the picture on the screen\n"
+           "light           show each color of the status light\n"
            "status, reboot\n");
 }
 
@@ -80,6 +86,7 @@ static void run_command(char *line) {
         typed_until[strchr(key_names, argument[0]) - key_names] = now_ms() + (length ? (uint32_t)atoi(length) : 60);
     }
     else if (IS("screen")) print_screen();
+    else if (IS("light")) { light_test_at = now_ms(); printf("Blue, green, orange\n"); }
     else if (IS("status")) print_status();
     else if (IS("reboot")) { printf("Restarting\n"); sleep_ms(50); watchdog_reboot(0, 0, 10); }
     else print_help();
@@ -137,6 +144,20 @@ static void run_screen(void) {
     }
 }
 
+static void run_light(void) {
+    ui_earbuds_state_t earbuds = app_screens.earbuds_state();
+    light_facts_t facts = {app_card_trouble(), earbuds != EARBUDS_OFF && earbuds != EARBUDS_CONNECTED,
+                           earbuds == EARBUDS_CONNECTED, app_screens.playing().playing, ui_awake()};
+    int level = ui_setting(SET_LIGHT);
+    light_shown = light_now(facts, now_ms());
+    if (light_test_at) { // two seconds of each color, even if the light is turned off
+        uint32_t step = (now_ms() - light_test_at) / 2000;
+        if (step < LIGHTS - 1) light_shown = (light_t)(step + 1), level = level ? level : 1;
+        else light_test_at = 0;
+    }
+    display_led(light_shown, level);
+}
+
 static void tick(btstack_timer_source_t *timer) {
     btstack_run_loop_set_timer(timer, 20);
     btstack_run_loop_add_timer(timer);
@@ -144,6 +165,7 @@ static void tick(btstack_timer_source_t *timer) {
     app_tick();
     run_buttons();
     run_screen();
+    run_light();
 }
 
 int main(void) {
