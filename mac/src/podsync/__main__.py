@@ -1,4 +1,5 @@
 import argparse
+import fcntl
 import sys
 from pathlib import Path
 
@@ -9,6 +10,18 @@ from .service import Service, make_client
 from .tui import PodsyncApp
 
 HOME = Path.home()
+
+
+def lock(folder: Path):
+    """Claim the library, or return None if another copy of the app has it. Keep the result open."""
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    file = open(folder / "lock", "w")
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        file.close()
+        return None
+    return file
 
 
 def main() -> None:
@@ -27,6 +40,9 @@ def main() -> None:
     else:
         database = HOME / "Library/Application Support/podcast-player/library.db"
         cache = HOME / "Library/Caches/podcast-player"
+    claim = lock(database.parent)  # held until the app ends
+    if claim is None:
+        sys.exit("podsync is already running")
     try:
         service = Service(Library(database), make_client(), cache, args.player_path)
     except CardError as error:

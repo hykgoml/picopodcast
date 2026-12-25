@@ -35,10 +35,12 @@ SETTINGS = (
     Setting("skip_forward_s", "Skip forward", (10, 15, 30, 45, 60, 90), 30, " s"),
     Setting("max_volume", "Maximum volume", tuple(range(20, 101, 10)), 80, "%"),
     Setting("brightness", "Screen brightness", (10, 25, 50, 75, 100), 75, "%"),
-    Setting("screen_timeout_s", "Screen turns off after", (10, 15, 30, 60, 120, 0), 120, " s", "Never"),
+    Setting("screen_timeout_s", "Logo appears after", (10, 15, 30, 60, 120, 0), 60, " s", "Never"),
     Setting("autoplay", "Play next episode automatically", (False, True), True),
-    Setting("sleep_timer_min", "Sleep timer", (0, 15, 30, 45, 60, 90), 0, " min", "Off"),
+    Setting("sleep_timer_min", "Sleep timer", (0, 1, 15, 30, 45, 60, 90), 0,
+            names=("Off", "End of chapter", "15 min", "30 min", "45 min", "60 min", "90 min")),
     Setting("status_light", "Status light", (0, 1, 2), 1, names=("Off", "Low", "High")),
+    Setting("sound_bars", "Sound bars while playing", (0, 1), 1, names=("Off", "On")),
 )
 BY_KEY = {setting.key: setting for setting in SETTINGS}
 

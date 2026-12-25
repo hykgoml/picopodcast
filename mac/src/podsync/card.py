@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .feeds import clean
-from .naming import short_id
+from .naming import BOOKS_FOLDER, managed
 
 VERSION = 1
 
@@ -41,12 +41,43 @@ def _whole(value) -> bool:
 class Card:
     def __init__(self, root: Path):
         self.root = Path(root)
-        self.base = self.root / "podcasts"
+        self.base = self.root / "Podcasts"
+        self.books = self.root / "Books"
+        self._old_books = self.base / BOOKS_FOLDER  # where they were at first
 
-    def _read(self, name: str) -> dict | None:
+    def file(self, path: str) -> Path:
+        """Where a file is, given its path as this app records it: show/file or _books/file."""
+        folder, _, name = path.partition("/")
+        if folder.lower() != BOOKS_FOLDER:
+            return self.base / path
+        old = self._old_books / name
+        return old if old.exists() and not (self.books / name).exists() else self.books / name
+
+    def tidy_folders(self) -> None:
+        """Give a card from an earlier version its present layout. Safe to interrupt."""
+        if self.root.is_dir() and "podcasts" in os.listdir(self.root):
+            os.rename(self.root / "podcasts", self.base)
+        if self._old_books.is_dir() and not self._old_books.is_symlink():
+            self.books.mkdir(exist_ok=True)
+            for file in self._old_books.iterdir():
+                if managed(BOOKS_FOLDER, file.name) and not (self.books / file.name).exists():
+                    os.rename(file, self.books / file.name)
+            try:
+                self._old_books.rmdir()
+            except OSError:
+                pass  # something else is in there
+        old = self.base / "books.json"
+        if old.exists():
+            if (self.books / "books.json").exists():
+                old.unlink()
+            else:
+                self.books.mkdir(exist_ok=True)
+                os.rename(old, self.books / "books.json")
+
+    def _read(self, name: str, folder: Path | None = None) -> dict | None:
         """A contract file's contents, or None if absent."""
         try:
-            data = json.loads((self.base / name).read_bytes())
+            data = json.loads(((folder or self.base) / name).read_bytes())
         except FileNotFoundError:
             return None
         except ValueError:
@@ -59,14 +90,15 @@ class Card:
             raise CardError(f"{name} was written by a different version of this software")
         return data
 
-    def _write(self, name: str, data: dict) -> None:
-        self.base.mkdir(exist_ok=True)
-        temporary = self.base / f"{name}.tmp"
+    def _write(self, name: str, data: dict, folder: Path | None = None) -> None:
+        folder = folder or self.base
+        folder.mkdir(exist_ok=True)
+        temporary = folder / f"{name}.tmp"
         with open(temporary, "w", encoding="utf-8") as file:
             json.dump(data, file, ensure_ascii=False, indent=1)
             file.flush()
             os.fsync(file.fileno())
-        os.replace(temporary, self.base / name)
+        os.replace(temporary, folder / name)
 
     def device_id(self) -> str | None:
         try:
@@ -93,6 +125,17 @@ class Card:
         Positions from before the last "clear" request are ignored: the player
         has not acted on that request yet.
         """
+        entries, warning = self._places("episodes", cleared)
+        return [(id, e["position_s"], e["finished"]) for id, e in entries.items()], warning
+
+    def book_places(self, cleared: int = 0) -> list[tuple[str, int, int, bool]]:
+        """Saved places in books as (book ID, mark, seconds, finished)."""
+        entries, _ = self._places("books", cleared)
+        return [(id, e["mark"], e["position_s"], e["finished"]) for id, e in entries.items()
+                if _whole(e.get("mark")) and 0 <= e["mark"] < 2**31]
+
+    def _places(self, kind: str, cleared: int) -> tuple[dict[str, dict], str | None]:
+        damaged = "The player's saved positions are damaged and were ignored"
         try:
             data = self._read("progress.json")
             if data is None:  # the player may have lost power just before renaming this
@@ -101,28 +144,30 @@ class Card:
                 except _Unreadable:
                     pass
         except _Unreadable:
-            return [], "The player's saved positions are damaged and were ignored"
+            return {}, damaged
         if data and data.get("cleared", 0) != cleared:
-            return [], None
-        entries = (data or {}).get("episodes", {})
+            return {}, None
+        entries = (data or {}).get(kind, {})
         if not isinstance(entries, dict):
-            return [], "The player's saved positions are damaged and were ignored"
-        found = []
-        for id, entry in entries.items():
-            if isinstance(entry, dict) and _whole(entry.get("position_s")) \
-                    and 0 <= entry["position_s"] < 2**31 and isinstance(entry.get("finished"), bool):
-                found.append((id, entry["position_s"], entry["finished"]))
-        return found, None
+            return {}, damaged
+        return {id: entry for id, entry in entries.items()
+                if isinstance(entry, dict) and _whole(entry.get("position_s"))
+                and 0 <= entry["position_s"] < 2**31 and isinstance(entry.get("finished"), bool)}, None
 
     def check_library(self) -> None:
-        """Refuse to replace a library.json from a different version."""
-        try:
-            self._read("library.json")
-        except _Unreadable:
-            pass  # damaged: the next write rebuilds it
+        """Refuse to replace a library.json or books.json from a different version."""
+        for name, folder in (("library.json", self.base), ("books.json", self.books), ("books.json", self.base)):
+            try:
+                self._read(name, folder)
+            except _Unreadable:
+                pass  # damaged: the next write rebuilds it
 
     def write_library(self, shows: list[dict]) -> None:
         self._write("library.json", {"version": VERSION, "shows": shows})
+
+    def write_books(self, books: list[dict], cleared: int) -> None:
+        if books or (self.books / "books.json").exists():
+            self._write("books.json", {"version": VERSION, "cleared": cleared, "books": books}, self.books)
 
     def settings(self) -> dict | None:
         """What settings.json holds, or None if it is absent or damaged."""
@@ -151,21 +196,22 @@ class Card:
         self._write("settings.json", {"version": VERSION, **payload})
 
     def size(self, path: str) -> int | None:
-        """Size of a file given its path relative to /podcasts, or None if absent."""
-        file = self.base / path
+        """Size of a file given its path as this app records it, or None if absent."""
+        file = self.file(path)
         return file.stat().st_size if file.is_file() and not file.is_symlink() else None
 
     def _managed(self, suffix: str) -> list[Path]:
-        """Files one folder deep whose names, without suffix, look like this app's."""
-        if not self.base.is_dir():
-            return []
-        return [file for folder in self.base.iterdir() if folder.is_dir() and not folder.is_symlink()
+        """Files in show folders and /Books whose names, without suffix, look like this app's."""
+        folders = [(folder, folder.name) for folder in self.base.iterdir()] if self.base.is_dir() else []
+        return [file for folder, name in [*folders, (self.books, BOOKS_FOLDER)]
+                if folder.is_dir() and not folder.is_symlink()
                 for file in folder.iterdir()
-                if file.name.endswith(suffix) and short_id(file.name.removesuffix(suffix))
+                if file.name.endswith(suffix) and managed(name, file.name.removesuffix(suffix))
                 and file.is_file() and not file.is_symlink()]
 
     def scan(self) -> dict[str, int]:
-        return {f"{f.parent.name}/{f.name}": f.stat().st_size for f in self._managed("")}
+        return {f"{BOOKS_FOLDER if f.parent == self.books else f.parent.name}/{f.name}": f.stat().st_size
+                for f in self._managed("")}
 
     def partials(self) -> list[Path]:
         return self._managed(".part")

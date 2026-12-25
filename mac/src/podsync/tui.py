@@ -14,16 +14,21 @@ from textual.widgets import DataTable, Footer, Input, OptionList, Static, Tabbed
 from textual.widgets.option_list import Option
 
 from .audio import BYTES_PER_SECOND, AudioError, Stopped
+from .banner import Banner, Step
+from .books_tab import BooksPane
 from .card import CardError, Headphones, PlayerStatus
 from .dialogs import AddScreen, ChooseScreen, ConfirmScreen, PickScreen
+from .display import duration_text, fill_table, room_text, selected_key, shorten, size_text, tick
 from .feeds import FeedError
+from .m4b import BookError
 from .models import Episode
+from .naming import BOOKS_FOLDER
 from .service import Service, View
 from .settings import SETTINGS
 from .sync import Plan, SyncError
 from .volumes import VolumeError, removable_volumes
 
-EXPECTED = (AudioError, CardError, FeedError, SyncError, VolumeError)
+EXPECTED = (AudioError, BookError, CardError, FeedError, SyncError, VolumeError)
 TYPICAL_EPISODE_S = 45 * 60  # for feeds that do not give lengths
 
 RESETS = {
@@ -33,25 +38,15 @@ RESETS = {
     "forget_headphones": ("Forget all headphones", "Forget",
         "When the player next starts, it will forget every pair of headphones and look for new ones."),
     "clear_progress": ("Clear listening history", "Clear",
-        "Every episode will count as unplayed, here and on the player. Finished episodes may be synced again."),
-    "remove_all": ("Remove all podcasts from the player", "Remove",
-        "Every episode podsync put on the player will be deleted. Other files are left alone.\n\n"
-        "Your podcasts stay ticked here, so the next sync will put them back."),
+        "Every episode and book will count as unplayed, here and on the player. "
+        "Finished episodes may be synced again."),
+    "remove_all": ("Remove everything from the player", "Remove",
+        "Every episode and book podsync put on the player will be deleted. Other files are left alone.\n\n"
+        "They stay ticked here, so the next sync will put them back."),
     "everything": ("Reset everything on the player", "Reset",
-        "This removes all podcasts, restores the default settings, clears your listening history and "
+        "This removes all podcasts and books, restores the default settings, clears your listening history and "
         "forgets all headphones.\n\nYour subscriptions on this Mac are kept."),
 }
-
-
-def size_text(size: int) -> str:
-    return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size / 1e6:.0f} MB"
-
-
-def duration_text(seconds: int | None) -> str:
-    if not seconds:
-        return ""
-    hours, minutes = divmod(round(seconds / 60), 60)
-    return f"{hours}h {minutes:02}m" if hours else f"{minutes}m"
 
 
 def state_text(episode: Episode, wanted: bool, on_player: bool) -> str:
@@ -79,34 +74,22 @@ def date_text(published: str | None) -> str:
     return day.strftime("%b %d" if day.year == date.today().year else "%b %Y")
 
 
-def shorten(text: str, length: int) -> str:
-    return text if len(text) <= length else text[:length - 1] + "…"
-
-
-def tick(on: bool) -> Text:
-    return Text("[x]" if on else "[ ]")
-
-
-def totals_text(views: list[View], capacity: int) -> str:
-    wanted = [e for v in views for e in v.episodes if e.id in v.wanted]
-    seconds = sum(e.duration_s or TYPICAL_EPISODE_S for e in wanted)
-    size = seconds * BYTES_PER_SECOND
-    text = f"Selected: {len(wanted)} episodes · {seconds / 3600:.0f} h · about {size_text(size)}"
-    if capacity:
-        text += f" of {size_text(capacity)}"
-        if size > capacity:
-            text += " · TOO MUCH FOR THE CARD"
-    return text
+def wanted_seconds(views: list[View]) -> int:
+    return sum(e.duration_s or TYPICAL_EPISODE_S for v in views for e in v.episodes if e.id in v.wanted)
 
 
 def plan_text(plan: Plan) -> str:
-    summary = f"Add {len(plan.add)} ({size_text(sum(e.size for e in plan.add))}), remove {len(plan.remove)}"
+    size = sum(e.size for e in plan.add) + sum(e.to_copy for e in plan.add_books)
+    remove = [path for path in plan.remove if path.endswith(".mp3")]  # not each book's other files
+    summary = f"Add {len(plan.add) + len(plan.add_books)} ({size_text(size)}), remove {len(remove)}"
     if plan.failed:
         summary += f", {len(plan.failed)} unavailable"
     lines = [f"{summary}. The player has {size_text(plan.free)} free.", ""]
-    lines += [f"- {path}" for path in plan.remove]
+    lines += [f"- {path.removeprefix(BOOKS_FOLDER + '/')}" for path in remove]
     lines += [f"+ {e.show.title}: {e.episode.title}" for e in plan.add]
+    lines += [f"+ Book: {e.book.title}" for e in plan.add_books]
     lines += [f"! {episode.title}: {reason}" for episode, reason in plan.failed]
+    lines += [f"! Not this time: {book.title}: {reason}" for book, reason in plan.late_books]
     return "\n".join(lines)
 
 
@@ -124,14 +107,15 @@ class PodsyncApp(App):
     #tabs { height: 1fr; }
     TabPane { padding: 0; }
     DataTable { scrollbar-size-horizontal: 0; }
-    #shows { width: 40; height: 1fr; border: round $primary; }
-    .-narrow #shows { width: 28; }
-    #episodes { width: 1fr; height: 1fr; border: round $primary; }
+    BooksPane { height: 1fr; }
+    #shows, #shelves { width: 40; height: 1fr; border: round $primary; }
+    .-narrow #shows, .-narrow #shelves { width: 28; }
+    #episodes, #books { width: 1fr; height: 1fr; border: round $primary; }
     #contents, #settings { height: 1fr; max-height: 100%; border: round $primary; }
-    #shows:focus, #episodes:focus, #contents:focus, #settings:focus { border: round $accent; }
-    #filter { display: none; }
-    #filter.open { display: block; }
-    #totals, #sent, #message, #player { height: 1; padding: 0 1; }
+    #shows:focus, #episodes:focus, #shelves:focus, #books:focus, #contents:focus, #settings:focus { border: round $accent; }
+    #filter, #book-filter { display: none; }
+    #filter.open, #book-filter.open { display: block; }
+    #totals, #book-totals, #sent, #message, #player { height: 1; padding: 0 1; }
     #message { height: auto; }
     #player { color: $text-muted; }
     ModalScreen { align: center middle; }
@@ -144,8 +128,9 @@ class PodsyncApp(App):
     """
     BINDINGS = [
         Binding("1", "tab('choose')", "Choose", show=False),
-        Binding("2", "tab('on-player')", "On player", show=False),
-        Binding("3", "tab('player-settings')", "Settings", show=False),
+        Binding("2", "tab('books-tab')", "Books", show=False),
+        Binding("3", "tab('on-player')", "On player", show=False),
+        Binding("4", "tab('player-settings')", "Settings", show=False),
         Binding("space", "toggle", "Tick"),
         Binding("s", "sync", "Sync"),
         Binding("slash", "filter", "Filter", key_display="/"),
@@ -162,7 +147,7 @@ class PodsyncApp(App):
         Binding("q", "quit", "Quit"),
     ]
     ONLY_ON = {
-        "choose": {"toggle", "filter", "clear_filter", "add", "import_apple", "unsubscribe", "refresh_feeds",
+        "choose": {"toggle", "filter", "add", "import_apple", "unsubscribe", "refresh_feeds",
                    "keep", "pin"},
         "player-settings": {"send", "adjust", "set_up"},
     }
@@ -179,6 +164,7 @@ class PodsyncApp(App):
         self.filtering = "episodes"
 
     def compose(self) -> ComposeResult:
+        yield Banner(id="banner")
         with TabbedContent(id="tabs"):
             with TabPane("1 Choose", id="choose"):
                 yield Input(id="filter", placeholder="Show titles containing...")
@@ -186,9 +172,11 @@ class PodsyncApp(App):
                     yield DataTable(id="shows", cursor_type="row")
                     yield DataTable(id="episodes", cursor_type="row")
                 yield Static("", id="totals", markup=False)
-            with TabPane("2 On player", id="on-player"):
+            with TabPane("2 Books", id="books-tab"):
+                yield BooksPane(self.service)
+            with TabPane("3 On player", id="on-player"):
                 yield DataTable(id="contents", cursor_type="row")
-            with TabPane("3 Player settings", id="player-settings"):
+            with TabPane("4 Player settings", id="player-settings"):
                 yield SettingsList(id="settings", markup=False)
                 yield Static("", id="sent", markup=False)
         yield Static("", id="message", markup=False)
@@ -196,8 +184,10 @@ class PodsyncApp(App):
         yield Footer()
 
     def on_mount(self) -> None:
+        self.banner = self.query_one(Banner)
         self.shows = self.query_one("#shows", DataTable)
         self.table = self.query_one("#episodes", DataTable)
+        self.books = self.query_one(BooksPane)
         self.contents = self.query_one("#contents", DataTable)
         self.settings_list = self.query_one("#settings", SettingsList)
         self.query_one(Tabs).can_focus = False
@@ -210,8 +200,12 @@ class PodsyncApp(App):
         self.reload()
         self.say("" if self.views else "Press i to import from Apple Podcasts, or a to add a podcast")
         self.shows.focus()
+        self.service.converter.wake()
         self.check_player()
         self.set_interval(3, self.check_player)
+
+    def on_unmount(self) -> None:
+        self.service.close()
 
     # Tabs
 
@@ -228,7 +222,8 @@ class PodsyncApp(App):
 
     @on(TabbedContent.TabActivated)
     def tab_changed(self) -> None:
-        {"choose": self.shows, "on-player": self.contents, "player-settings": self.settings_list}[self.tab].focus()
+        {"choose": self.shows, "books-tab": self.books.shelves, "on-player": self.contents,
+         "player-settings": self.settings_list}[self.tab].focus()
         if self.tab == "on-player":
             self.contents.move_cursor(row=0)
             self.contents.call_after_refresh(self.contents.scroll_home, animate=False)
@@ -243,21 +238,17 @@ class PodsyncApp(App):
         self.notify(text, severity="error", timeout=10, markup=False)
 
     def selected_show(self) -> str | None:
-        return self._selected(self.shows)
+        return selected_key(self.shows)
 
     def selected_episode(self) -> str | None:
-        return self._selected(self.table)
-
-    @staticmethod
-    def _selected(table: DataTable) -> str | None:
-        if not table.row_count:
-            return None
-        return table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
+        return selected_key(self.table)
 
     def reload(self) -> None:
         """Redraw everything from the library, keeping the selection."""
         self.views = self.service.views()
+        self.books.shelf = self.service.bookshelf()
         self.redraw()
+        self.books.redraw()
 
     def reload_show(self, id: str | None) -> None:
         """Redraw after a change to one show."""
@@ -268,14 +259,28 @@ class PodsyncApp(App):
 
     def redraw(self) -> None:
         text = self.filters["shows"].casefold()
-        self._fill(self.shows, [
+        fill_table(self.shows, [
             (v.show.id, (tick(v.show.enabled), str(v.show.keep), Text(("! " if v.show.error else "") + v.show.title)))
             for v in self.views if text in v.show.title.casefold()])
         self.redraw_episodes()
-        self.query_one("#totals", Static).update(
-            totals_text(self.views, int(self.service.library.get_meta("capacity") or 0)))
+        self.redraw_totals()
         self.redraw_contents()
         self.redraw_settings()
+        self.show_player()
+
+    def redraw_totals(self) -> None:
+        count = sum(len(v.wanted) for v in self.views)
+        self.query_one("#totals", Static).update(
+            f"Selected: {count} episodes · {wanted_seconds(self.views) / 3600:.0f} h{self.room()}")
+
+    def room(self) -> str:
+        return room_text(wanted_seconds(self.views) * BYTES_PER_SECOND, self.books.wanted_bytes(),
+                         int(self.service.library.get_meta("capacity") or 0))
+
+    def books_changed(self) -> None:
+        """Redraw what depends on which books are wanted."""
+        self.redraw_totals()
+        self.redraw_contents()
         self.show_player()
 
     def redraw_episodes(self) -> None:
@@ -285,7 +290,7 @@ class PodsyncApp(App):
             rows = [(e.id, (tick(e.id in view.wanted), date_text(e.published), duration_text(e.duration_s),
                             Text(state_text(e, e.id in view.wanted, e.id in view.present)), Text(e.title)))
                     for e in view.episodes if text in e.title.casefold()]
-        self._fill(self.table, rows)
+        fill_table(self.table, rows)
         error = view.show.error if view else None
         self.table.border_subtitle = Text(f"Feed error: {error}") if error else ""
 
@@ -294,11 +299,11 @@ class PodsyncApp(App):
         words = {"keep": "stays", "add": "+ add", "remove": "- remove"}
         rows = []
         for number, item in enumerate(self.items):
-            e = item.episode
+            e = item.item
             heard = "" if not e else "finished" if e.finished else \
                 f"{duration_text(e.position_s) or '0m'} of {duration_text(e.duration_s) or '?'}" if e.in_progress else ""
             rows.append((e.id if e else f"file {number}", (words[item.change], heard, Text(shorten(item.show, 28)), Text(item.title))))
-        self._fill(self.contents, rows)
+        fill_table(self.contents, rows)
 
     def redraw_settings(self) -> None:
         values = self.service.settings.values()
@@ -331,23 +336,6 @@ class PodsyncApp(App):
         done = status.handled.get(name, 0) if status else 0
         return "  (waiting for the player)" if asked > done else ""
 
-    def _fill(self, table: DataTable, rows) -> None:
-        keys = [key for key, _ in rows]
-        if keys and keys == [row.key.value for row in table.ordered_rows]:
-            for index, (_, cells) in enumerate(rows):
-                for column, (old, new) in enumerate(zip(table.get_row_at(index), cells, strict=True)):
-                    if old != new:
-                        table.update_cell_at((index, column), new, update_width=True)
-            return
-        selected, old_row = self._selected(table), table.cursor_row
-        with self.prevent(DataTable.RowHighlighted):
-            table.clear()
-            for key, cells in rows:
-                table.add_row(*cells, key=key)
-            if keys:
-                row = keys.index(selected) if selected in keys else min(old_row, len(keys) - 1)
-                table.move_cursor(row=row)
-
     @on(DataTable.RowHighlighted, "#shows")
     def show_changed(self) -> None:
         self.table.move_cursor(row=0)
@@ -376,8 +364,8 @@ class PodsyncApp(App):
             self.redraw_settings()
         if (connected, free) != (self.connected, self.free):
             self.connected, self.free = connected, free
-            self.query_one("#totals", Static).update(
-                totals_text(self.views, int(self.service.library.get_meta("capacity") or 0)))
+            self.redraw_totals()
+            self.books.redraw_totals()
             self.show_player()
         if connected and self.waiting and not self.busy and not self.dialog_open():
             self.start_sync()
@@ -394,17 +382,19 @@ class PodsyncApp(App):
         """Opening a second dialog would catch keys meant for the first."""
         return len(self.screen_stack) > 1
 
-    def run_job(self, job: Callable, done: Callable) -> None:
+    def run_job(self, job: Callable, done: Callable, title: str = "WORKING", syncing: bool = False) -> None:
         """Run job(report) in a thread, then done(result) here."""
         if self.busy:
             self.notify("Still working on the last task")
             return
         self.busy = True
+        self.say("")
+        self.banner.work(title, "Do not unplug the player" if syncing and self.connected else "", quiet=not syncing)
 
         def body() -> None:
             result, error, stopped = None, None, False
             try:
-                result = job(lambda text: self._from_thread(self.say, text))
+                result = job(lambda text: self._from_thread(self.banner.report, text))
             except Stopped:
                 stopped = True
             except EXPECTED as caught:
@@ -416,9 +406,12 @@ class PodsyncApp(App):
 
         def finish(result, error, stopped) -> None:
             self.busy = False
-            self.say("")
+            self.banner.clear()
             if error:
                 self.alert(error)
+                if syncing:
+                    self.banner.show("failed", "✗ THE SYNC DID NOT FINISH", error, "Press s to try again, or Esc to hide this")
+                    self.bell()
             elif not stopped:
                 done(result)
             self.reload()
@@ -469,6 +462,9 @@ class PodsyncApp(App):
         (self.shows if self.filtering == "shows" else self.table).focus()
 
     def action_clear_filter(self) -> None:
+        if self.banner.state in ("done", "failed"):
+            self.banner.clear()
+            return
         if self.query_one("#filter", Input).has_class("open"):
             self.filters = {"shows": "", "episodes": ""}
             self.filter_done()
@@ -479,10 +475,11 @@ class PodsyncApp(App):
     def action_add(self) -> None:
         def chosen(answer: str | Path | None) -> None:
             if isinstance(answer, Path):
-                self.run_job(lambda report: self.service.import_opml(answer, report), self.imported)
+                self.run_job(lambda report: self.service.import_opml(answer, report), self.imported,
+                             "ADDING PODCASTS")
             elif answer:
                 self.run_job(lambda report: (report("Adding podcast..."), self.service.subscribe(answer))[1],
-                             lambda show: self.say(f"Added {show.title}"))
+                             lambda show: self.say(f"Added {show.title}"), "ADDING A PODCAST")
         self.push_screen(AddScreen(self.service), chosen)
 
     def imported(self, result: tuple[int, list[str]]) -> None:
@@ -493,7 +490,7 @@ class PodsyncApp(App):
 
     def action_import_apple(self) -> None:
         self.run_job(lambda report: (report("Reading Apple Podcasts..."), self.service.apple_shows())[1],
-                     self.choose_apple)
+                     self.choose_apple, "READING APPLE PODCASTS")
 
     def choose_apple(self, shows) -> None:
         if self.dialog_open():
@@ -505,8 +502,9 @@ class PodsyncApp(App):
         def chosen(picked: list[int] | None) -> None:
             if picked:
                 wanted = [shows[n] for n in picked]
-                self.run_job(lambda report: self.service.subscribe_all(wanted, report), self.imported)
-        self.push_screen(PickScreen([s.title for s in shows]), chosen)
+                self.run_job(lambda report: self.service.subscribe_all(wanted, report), self.imported,
+                             "ADDING PODCASTS")
+        self.push_screen(PickScreen("Import from Apple Podcasts", [s.title for s in shows]), chosen)
 
     def action_unsubscribe(self) -> None:
         show = self.service.library.show(self.selected_show() or "")
@@ -524,7 +522,8 @@ class PodsyncApp(App):
 
     def action_refresh_feeds(self) -> None:
         self.run_job(self.service.refresh,
-                     lambda failed: self.say(f"Refreshed. {failed} failed, marked with !" if failed else "Refreshed"))
+                     lambda failed: self.say(f"Refreshed. {failed} failed, marked with !" if failed else "Refreshed"),
+                     "REFRESHING PODCASTS")
 
     # Player settings
 
@@ -544,7 +543,7 @@ class PodsyncApp(App):
 
         def answered(yes: bool | None) -> None:
             if yes:
-                self.run_job(lambda report: self.reset(name, report), self.say)
+                self.run_job(lambda report: self.reset(name, report), self.say, "CHANGING THE PLAYER")
         self.push_screen(ConfirmScreen(f"{label}?\n\n{explanation}", button), answered)
 
     def reset(self, name: str, report) -> str:
@@ -552,7 +551,7 @@ class PodsyncApp(App):
             card = self.service.connected_player()
             if name == "remove_all":
                 count = self.service.remove_all(card, report)
-                return f"Removed {count} episodes from the player"
+                return f"Removed {count} episodes and books from the player"
             self.service.reset_player(card, report)
             return self.eject(card, report, "The player will finish resetting when it next starts.")
         if name == "clear_progress":
@@ -567,10 +566,10 @@ class PodsyncApp(App):
             report("Sending settings...")
             self.service.send_settings(card)
             return self.eject(card, report, "Settings sent.")
-        self.run_job(job, self.say)
+        self.run_job(job, self.say, "SENDING SETTINGS")
 
     def eject(self, card, report, done: str) -> str:
-        report("Ejecting...")
+        report(Step("Almost done. Do not unplug yet.", "Finishing", 0, 0))
         try:
             ejected = self.service.eject(card)
         except VolumeError:
@@ -604,7 +603,7 @@ class PodsyncApp(App):
             return
         text = f"Use {volume.name} as your player?"
         if count:
-            text += (f"\n\nIt already holds {count} synced episodes. podsync will manage them, "
+            text += (f"\n\nIt already holds {count} synced episodes and books. podsync will manage them, "
                      "so later syncs may remove them.")
 
         def answered(yes: bool | None) -> None:
@@ -618,6 +617,7 @@ class PodsyncApp(App):
     def action_sync(self) -> None:
         if self.waiting:
             self.waiting = False
+            self.banner.clear()
             self.say("Stopped waiting for the player")
         else:
             self.start_sync()
@@ -625,16 +625,18 @@ class PodsyncApp(App):
     def start_sync(self) -> None:
         if not self.busy:
             self.waiting = False
-        self.run_job(self.service.prepare, self.prepared)
+        self.run_job(self.service.prepare, self.prepared, "SYNCING", syncing=True)
 
     def prepared(self, result) -> None:
         if result is None:
             self.waiting = True
+            self.banner.show("waiting", "WAITING FOR YOUR PLAYER", "Choose Connect to Mac on the player, or put its card in this Mac.",
+                             "Press s to stop waiting")
             if self.service.library.devices():
                 self.say("Nothing is on the player yet. Connect it to copy the episodes, or press s to cancel. "
-                         "New card? Press 3, then d, to set it up.")
+                         "New card? Press 4, then d, to set it up.")
             else:
-                self.say("Nothing is on the player yet. Connect its card, then press 3 and d to set it up.")
+                self.say("Nothing is on the player yet. Connect its card, then press 4 and d to set it up.")
             return
         if self.dialog_open():
             self.waiting = True  # the player check starts again once the dialog closes
@@ -643,21 +645,31 @@ class PodsyncApp(App):
         if warning:
             self.notify(warning, severity="warning", timeout=10, markup=False)
         if plan.shortfall:
-            self.alert(f"The player needs {size_text(plan.shortfall)} more free space. "
-                       "Keep fewer episodes or remove some pins, then sync again.")
+            text = f"The player needs {size_text(plan.shortfall)} more free space."
+            self.alert(f"{text} Keep fewer episodes or books, then sync again.")
+            self.banner.show("failed", "✗ NOT ENOUGH ROOM ON THE PLAYER", text,
+                             "Keep fewer episodes or books, then press s again. Esc hides this.")
             return
 
         def answered(yes: bool | None) -> None:
             if yes:
-                self.run_job(lambda report: self.finish_sync(card, plan, report), self.synced)
-        if plan.add or plan.remove or plan.failed:
+                self.run_job(lambda report: self.finish_sync(card, plan, report),
+                             lambda outcome: self.synced(outcome, plan), "SYNCING", syncing=True)
+        if plan.add or plan.remove or plan.failed or plan.add_books or plan.late_books:
             self.push_screen(ConfirmScreen(plan_text(plan), "Sync"), answered)
         else:
             self.call_later(answered, True)  # nothing to ask; just rewrite the episode list
 
-    def synced(self, outcome: str | None) -> None:
+    def synced(self, outcome: str | None, plan: Plan) -> None:
         if outcome:
             self.say(outcome)
+            title = "✓ SYNCED" + (" · YOU CAN UNPLUG THE PLAYER" if "unplug" in outcome else "")
+            counts = [f"{len(plan.add)} episodes"] * bool(plan.add) + [f"{len(plan.add_books)} books"] * bool(plan.add_books)
+            late = len(plan.late_books)
+            self.banner.show("done", title, f"Copied {' and '.join(counts)}." if counts else "Everything was already up to date.",
+                             f"{late} books were not ready. When they are, sync again to add them." if late
+                             else "Press Esc to hide this")
+            self.bell()
         else:
             self.notify("Something changed, so the sync is being worked out again")
             self.start_sync()

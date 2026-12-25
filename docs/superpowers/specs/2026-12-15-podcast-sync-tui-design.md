@@ -210,14 +210,15 @@ positions do not return after a clear.
   "version": 1,
   "settings": {
     "skip_back_s": 15, "skip_forward_s": 30, "max_volume": 80, "brightness": 75,
-    "screen_timeout_s": 120, "autoplay": true, "sleep_timer_min": 0, "status_light": 1
+    "screen_timeout_s": 60, "autoplay": true, "sleep_timer_min": 0, "status_light": 1,
+    "sound_bars": 1
   },
   "requests": {"pair_headphones": 0, "forget_headphones": 0, "clear_progress": 0}
 }
 ```
 
 Zero means never for the screen timeout and off for the sleep timer. The status light is
-0 for off, 1 for low and 2 for high. Requests are
+0 for off, 1 for low and 2 for high. The sound bars are 0 for off and 1 for on. Requests are
 counters. The player keeps the last number it handled in its own flash, acts once
 when it sees a different one, and then reports it. A new player starts at 0.
 

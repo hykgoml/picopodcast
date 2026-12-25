@@ -1,5 +1,7 @@
 """Windows that open over the main screen."""
 
+import re
+import shlex
 from pathlib import Path
 
 from rich.text import Text
@@ -11,7 +13,8 @@ from textual.widgets import Button, Input, Label, OptionList, SelectionList, Sta
 from textual.widgets.option_list import Option
 from textual.widgets.selection_list import Selection
 
-from .feeds import FeedError
+from .feeds import FeedError, clean
+from .models import Book
 from .service import Service
 
 
@@ -120,19 +123,21 @@ class AddScreen(ModalScreen[str | Path | None]):
 
 
 class PickScreen(ModalScreen[list[int] | None]):
-    """Choose any number of shows to import."""
+    """Choose any number of things to import."""
 
     BINDINGS = [("i", "import", "Import"), ("a", "all", "All"), ("n", "none", "None"),
                 ("escape", "dismiss(None)", "Cancel")]
 
-    def __init__(self, choices: list[str]):
+    def __init__(self, heading: str, choices: list[str], note: str = ""):
         super().__init__()
-        self.choices = choices
+        self.heading, self.choices, self.note = heading, choices, note
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
-            yield Label("Import from Apple Podcasts")
+            yield Label(self.heading, markup=False)
             yield SelectionList(*(Selection(Text(c), n, True) for n, c in enumerate(self.choices)))
+            if self.note:
+                yield Static(self.note, markup=False)
             yield Static("space: select   a: all   n: none   i: import   esc: cancel", markup=False)
 
     def action_import(self) -> None:
@@ -143,3 +148,81 @@ class PickScreen(ModalScreen[list[int] | None]):
 
     def action_none(self) -> None:
         self.query_one(SelectionList).deselect_all()
+
+
+def typed_path(text: str) -> Path | None:
+    """The file or folder meant by typed text, or by one dragged in, which is quoted or has backslashes."""
+    text = text.strip()
+    try:
+        words = shlex.split(text)
+    except ValueError:  # an apostrophe in a name
+        words = []
+    for candidate in (text, *(words if len(words) == 1 else ())):
+        path = Path(candidate)
+        if candidate.startswith("~/"):
+            path = path.expanduser()
+        if candidate and path.exists():
+            return path.absolute()
+    return None
+
+
+class BookPathScreen(ModalScreen[Path | None]):
+    """Asks for an M4B file or a folder of them."""
+
+    BINDINGS = [("escape", "dismiss(None)", "Cancel")]
+
+    def __init__(self, last: str):
+        super().__init__()
+        self.last = last
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Label("Import books")
+            yield Input(self.last, placeholder="An .m4b file or a folder. You can drag one here from Finder.")
+            yield Static("", id="path-message", markup=False)
+
+    @on(Input.Submitted)
+    def submitted(self, event: Input.Submitted) -> None:
+        if path := typed_path(event.value):
+            self.dismiss(path)
+        elif event.value.strip():
+            self.query_one("#path-message", Static).update("There is nothing at that path")
+
+
+class EditBookScreen(ModalScreen[tuple | None]):
+    """Returns title, author, narrator, series and number."""
+
+    BINDINGS = [("escape", "dismiss(None)", "Cancel")]
+    AUTO_FOCUS = "Input"
+    CSS = """
+    EditBookScreen Horizontal { height: 3; }
+    EditBookScreen Horizontal Label { width: 10; padding: 1 0; }
+    EditBookScreen Horizontal Input { width: 1fr; }
+    """
+
+    def __init__(self, book: Book):
+        super().__init__()
+        self.book = book
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(classes="dialog"):
+            for name in ("title", "author", "narrator", "series", "number"):
+                with Horizontal():
+                    yield Label(name.capitalize())
+                    yield Input(getattr(self.book, name) or "", id=f"edit-{name}")
+            yield Static("tab: next   enter: save   esc: cancel", id="edit-message", markup=False)
+
+    @on(Input.Submitted)
+    def save(self) -> None:
+        title, author, narrator, series, number = (
+            clean(self.query_one(f"#edit-{name}", Input).value, "")
+            for name in ("title", "author", "narrator", "series", "number"))
+        message = self.query_one("#edit-message", Static)
+        if not title:
+            message.update("The book needs a title")
+        elif number and not re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,2})?", number):
+            message.update("The number must be like 6 or 1.5, or empty")
+        elif number and not series:
+            message.update("A numbered book needs a series")
+        else:
+            self.dismiss((title, author, narrator, series or None, number or None))

@@ -7,6 +7,8 @@ import pytest
 from test_service import Web, titles
 
 from podsync.service import Service
+from podsync.banner import Step, time_left
+from podsync.sync import SyncError
 from podsync.dialogs import AddScreen, ConfirmScreen
 from podsync.tui import PodsyncApp, date_text, duration_text
 
@@ -117,7 +119,7 @@ async def test_filter(app):
 async def test_on_player_tab(app):
     async with app.run_test(size=(140, 40)) as pilot:
         await add_by_url(app, pilot)
-        await pilot.press("2")
+        await pilot.press("3")
         await pilot.pause()
         assert [app.contents.get_row_at(i)[0] for i in range(app.contents.row_count)] == ["+ add"] * 3
         await pilot.press("space", "a")  # choosing keys do nothing here
@@ -126,7 +128,7 @@ async def test_on_player_tab(app):
 
 async def test_settings_and_pairing(app, root):
     async with app.run_test(size=(140, 40)) as pilot:
-        await pilot.press("3")
+        await pilot.press("4")
         await pilot.pause()
         assert "has not reported yet" in settings_text(app)
         await pilot.press("right")
@@ -154,14 +156,14 @@ async def test_remove_all(app, root):
         await until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
         await pilot.press("y")
         await until(pilot, lambda: message(app) == "Synced.")
-        await pilot.press("3")
+        await pilot.press("4")
         await pilot.pause()
         await choose_setting(app, pilot, "reset:remove_all")
         await pilot.press("n")
         assert len(titles(root)) == 3
         await choose_setting(app, pilot, "reset:remove_all")
         await pilot.press("y")
-        await until(pilot, lambda: message(app) == "Removed 3 episodes from the player")
+        await until(pilot, lambda: message(app) == "Removed 3 episodes and books from the player")
         assert titles(root) == [] and ticks(app) == "xxx."
 
 
@@ -209,7 +211,7 @@ async def test_waits_for_player_then_continues(app, root):
         away = root.rename(root.with_name("away"))
         await pilot.press("s")
         await until(pilot, lambda: app.waiting)
-        assert message(app).startswith("Nothing is on the player yet.") and "Press 3, then d" in message(app)
+        assert message(app).startswith("Nothing is on the player yet.") and "Press 4, then d" in message(app)
         away.rename(root)
         app.check_player()
         await until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
@@ -223,8 +225,8 @@ async def test_says_how_to_set_up_the_first_card(library, web, tmp_path):
         await add_by_url(app, pilot)
         await pilot.press("s")
         await until(pilot, lambda: app.waiting)
-        assert "press 3 and d to set it up" in message(app)
-        assert app.query_one("#message").size.height == 2  # all of it shows
+        assert "press 4 and d to set it up" in message(app)
+        await until(pilot, lambda: app.query_one("#message").size.height == 2)  # all of it shows
 
 
 async def test_quit_while_busy_asks(app):
@@ -273,7 +275,7 @@ async def test_odd_search_text_does_not_crash(app):
 async def test_everything_fits_a_small_terminal(app):
     async with app.run_test(size=(80, 24)) as pilot:
         await add_by_url(app, pilot)
-        for key, id in (("1", "#totals"), ("2", "#contents"), ("3", "#sent")):
+        for key, id in (("1", "#totals"), ("2", "#book-totals"), ("3", "#contents"), ("4", "#sent")):
             await pilot.press(key)
             await pilot.pause(0.1)
             for widget in (id, "#message", "#player"):
@@ -288,10 +290,72 @@ async def test_player_tab_opens_at_the_top(app, web):
         await pilot.press("r")
         await until(pilot, lambda: app.table.row_count == 28 and not app.busy)
         await pilot.press(*["plus"] * 28)
-        await pilot.press("tab", "home", "space", "space", "2")
+        await pilot.press("tab", "home", "space", "space", "3")
         await pilot.pause(0.5)
         assert app.contents.row_count == 28
         assert app.contents.cursor_row == 0 and app.contents.scroll_y == 0
+
+
+def banner(app):
+    return str(app.banner.render())
+
+
+async def test_syncing_cannot_be_missed(app, root, monkeypatch):
+    go, seen = threading.Event(), []
+    real = Service.apply
+
+    def slow(self, card, plan, report):
+        report(Step("Episode 2 of 3: Ep 3", "Copying to the player", 30e6, 120e6, in_bytes=True))
+        go.wait(5)
+        return real(self, card, plan, lambda step: (seen.append(step), report(step)))
+    monkeypatch.setattr(Service, "apply", slow)
+    async with app.run_test(size=(80, 24)) as pilot:
+        assert not app.banner.display
+        await add_by_url(app, pilot)
+        await pilot.press("s")
+        await until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert not app.banner.display  # the question has the screen to itself
+        await pilot.press("y")
+        await until(pilot, lambda: "25%" in banner(app))
+        assert "SYNCING · Copying to the player" in banner(app) and "Episode 2 of 3" in banner(app)
+        assert "30 MB of 120 MB" in banner(app)
+        for key in "1234":  # on every tab, across the whole width
+            await pilot.press(key)
+            await pilot.pause(0.1)
+            assert app.banner.region.height == 5 and app.banner.region.width == 80
+        go.set()
+        await until(pilot, lambda: "SYNCED" in banner(app))
+        assert "Copied 3 episodes" in banner(app) and app.banner.has_class("done")
+        copying = [step for step in seen if step.in_bytes]
+        assert [s.done for s in copying] == sorted(s.done for s in copying) and copying[-1].done < copying[-1].total
+        for key in ("2", "escape"):
+            await pilot.press(key)
+        await until(pilot, lambda: not app.banner.display)
+
+
+async def test_banner_when_waiting_and_when_a_sync_fails(app, root, monkeypatch):
+    async with app.run_test(size=(120, 40)) as pilot:
+        await add_by_url(app, pilot)
+        away = root.rename(root.with_name("away"))
+        await pilot.press("s")
+        await until(pilot, lambda: "WAITING FOR YOUR PLAYER" in banner(app) and app.banner.display)
+        await pilot.press("s")
+        await until(pilot, lambda: not app.banner.display)
+        away.rename(root)
+
+        def fail(*_):
+            raise SyncError("The sync was interrupted")
+        monkeypatch.setattr(Service, "apply", fail)
+        await pilot.press("s")
+        await until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("y")
+        await until(pilot, lambda: "DID NOT FINISH" in banner(app))
+        assert "interrupted" in banner(app) and app.banner.display
+
+
+def test_time_left():
+    assert [time_left(s) for s in (5, 240, 9000)] == \
+        ["less than a minute left", "about 4 min left", "about 2.5 hours left"]
 
 
 def test_dates():

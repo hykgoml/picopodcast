@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from collections.abc import Callable, Collection
 from pathlib import Path
 
@@ -86,25 +87,33 @@ def _convert(source, target, episode, show_title, stop) -> None:
         "-metadata", f"date={episode.published or ''}",
         "-f", "mp3", f"file:{target}",
     ]
+    if not run(command, stop.is_set, CONVERT_TIMEOUT_S) or not target.exists() or target.stat().st_size == 0:
+        raise AudioError("This episode's audio could not be converted")
+
+
+def run(command: list[str], stopped: Callable[[], bool], timeout: float,
+        tick: Callable[[], None] = lambda: None) -> bool:
+    """Run ffmpeg, calling tick now and then. Returns whether it worked."""
     try:
-        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
     except FileNotFoundError:
         raise AudioError("ffmpeg is not installed") from None
-    waited = 0.0
-    while True:
-        try:
-            code = process.wait(0.2)
-            break
-        except subprocess.TimeoutExpired:
-            waited += 0.2
-            if stop.is_set() or waited > CONVERT_TIMEOUT_S:
-                process.kill()
-                process.wait()
-                if stop.is_set():
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                return process.wait(0.2) == 0
+            except subprocess.TimeoutExpired:
+                if stopped():
                     raise Stopped from None
-                raise AudioError("Conversion took too long") from None
-    if code != 0 or not target.exists() or target.stat().st_size == 0:
-        raise AudioError("This episode's audio could not be converted")
+                if time.monotonic() > deadline:
+                    raise AudioError("Conversion took too long") from None
+                tick()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
 
 
 def prune_cache(cache: Path, wanted: Collection[str]) -> None:

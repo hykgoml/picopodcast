@@ -285,7 +285,7 @@ def test_volume_vanishing_mid_sync_keeps_ownership(world, stage):
     root, away = world.card.root, world.card.root.with_name("away")
 
     def unplug(text):
-        if text.startswith(stage) and root.exists():
+        if text.heading.startswith(stage) and root.exists():
             root.rename(away)
     with pytest.raises(sync.SyncError):
         sync.apply_plan(world.library, world.card, plan, world.stop, unplug)

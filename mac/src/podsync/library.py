@@ -1,13 +1,15 @@
-"""Local storage for subscriptions, episode state and records of copied files."""
+"""Local storage for subscriptions, books, listening state and records of copied files."""
 
+import json
 import sqlite3
 import threading
 from collections.abc import Iterable
+from dataclasses import asdict
 from pathlib import Path
 
 from .feeds import Feed
-from .models import Episode, Show
-from .naming import episode_filename, episode_id, safe_title, show_id
+from .models import Book, Chapter, Episode, Show
+from .naming import BOOKS_FOLDER, episode_filename, episode_id, safe_title, show_id
 
 MAX_KEEP = 50
 
@@ -24,6 +26,13 @@ CREATE TABLE IF NOT EXISTS episodes (
     pinned INTEGER NOT NULL DEFAULT 0, added INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0,
     finished INTEGER NOT NULL DEFAULT 0, position_s INTEGER NOT NULL DEFAULT 0, error TEXT);
 CREATE INDEX IF NOT EXISTS episodes_by_show ON episodes(show_id, sort_key DESC);
+CREATE TABLE IF NOT EXISTS books (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, author TEXT NOT NULL, narrator TEXT NOT NULL,
+    series TEXT, number TEXT, file TEXT NOT NULL, stem TEXT NOT NULL, duration_s INTEGER NOT NULL,
+    chapters TEXT NOT NULL, wanted INTEGER NOT NULL DEFAULT 0, finished INTEGER NOT NULL DEFAULT 0,
+    position_s INTEGER NOT NULL DEFAULT 0, mark INTEGER NOT NULL DEFAULT 0, error TEXT);
+CREATE TABLE IF NOT EXISTS other_places (  -- in books that are not in the library
+    id TEXT PRIMARY KEY, mark INTEGER NOT NULL, position_s INTEGER NOT NULL, finished INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS copies (
     device_id TEXT NOT NULL, path TEXT NOT NULL COLLATE NOCASE, size INTEGER NOT NULL,
@@ -87,7 +96,8 @@ class Library:
         with self._lock, self._db:
             if self.show(id) is None:
                 folder = safe_title(feed.title, "Show")
-                if self._db.execute("SELECT 1 FROM shows WHERE folder = ?", (folder,)).fetchone():
+                if folder.lower() == BOOKS_FOLDER or self._db.execute(
+                        "SELECT 1 FROM shows WHERE folder = ?", (folder,)).fetchone():
                     folder = f"{folder} [{id[:8]}]"
                 self._db.execute(
                     "INSERT INTO shows (id, feed_url, title, folder) VALUES (?, ?, ?, ?)",
@@ -144,7 +154,10 @@ class Library:
 
     def clear_progress(self) -> None:
         """Forget what has been listened to."""
-        self._run("UPDATE episodes SET position_s = 0, finished = 0")
+        with self._lock, self._db:
+            self._db.execute("UPDATE episodes SET position_s = 0, finished = 0")
+            self._db.execute("UPDATE books SET position_s = 0, finished = 0")
+            self._db.execute("UPDATE other_places SET position_s = 0, finished = 0")
 
     def set_episode_error(self, id: str, error: str | None) -> None:
         self._run("UPDATE episodes SET error = ? WHERE id = ?", (error, id))
@@ -155,6 +168,74 @@ class Library:
             self._db.executemany(
                 "UPDATE episodes SET position_s = ?, finished = finished OR ? WHERE id = ?",
                 [(position, finished, id) for id, position, finished in progress])
+
+    # Books
+
+    def books(self) -> list[Book]:
+        return [_book(row) for row in self._run("SELECT * FROM books ORDER BY id")]
+
+    def book(self, id: str) -> Book | None:
+        rows = self._run("SELECT * FROM books WHERE id = ?", (id,))
+        return _book(rows[0]) if rows else None
+
+    def add_book(self, book: Book) -> None:
+        """Add a book. If it is known, only note where its file is now, if the old one is gone."""
+        with self._lock, self._db:
+            row = self._db.execute("SELECT file FROM books WHERE id = ?", (book.id,)).fetchone()
+            if row is None:
+                self._db.execute("""INSERT INTO books (id, title, author, narrator, series, number, file, stem,
+                                    duration_s, chapters) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                 (book.id, book.title, book.author, book.narrator, book.series, book.number, book.file,
+                                  book.stem, book.duration_s, json.dumps([asdict(c) for c in book.chapters])))
+                self._db.execute("""UPDATE books SET (mark, position_s, finished) =
+                                    (SELECT mark, position_s, finished FROM other_places WHERE id = books.id)
+                                    WHERE id = ? AND id IN (SELECT id FROM other_places)""", (book.id,))
+                self._db.execute("DELETE FROM other_places WHERE id = ?", (book.id,))
+            elif not Path(row["file"]).is_file():
+                self._db.execute("UPDATE books SET file = ?, error = NULL WHERE id = ?", (book.file, book.id))
+
+    def edit_book(self, id: str, title: str, author: str, narrator: str,
+                  series: str | None, number: str | None) -> None:
+        self._run("UPDATE books SET title = ?, author = ?, narrator = ?, series = ?, number = ? WHERE id = ?",
+                  (title, author, narrator, series, number, id))
+
+    def want_books(self, ids: Iterable[str], wanted: bool) -> None:
+        with self._lock, self._db:
+            self._db.executemany("UPDATE books SET wanted = ?, error = NULL WHERE id = ?", [(wanted, id) for id in ids])
+
+    def finish_book(self, id: str, finished: bool) -> None:
+        """Mark a book finished or not started. The higher mark tells the player to follow."""
+        self._run("UPDATE books SET finished = ?, position_s = 0, mark = mark + 1 WHERE id = ?", (finished, id))
+
+    def set_book_error(self, id: str, error: str | None) -> None:
+        self._run("UPDATE books SET error = ? WHERE id = ?", (error, id))
+
+    def save_book_places(self, places: Iterable[tuple[str, int, int, bool]]) -> None:
+        """Store (book ID, mark, position, finished) from a player.
+
+        A lower mark is from before a change made here, so it is ignored. A higher
+        one means this library lost its own, so it is taken over. Places in books that
+        are not here are kept in case they are imported.
+        """
+        places = list(places)
+        with self._lock, self._db:
+            self._db.executemany(
+                "UPDATE books SET mark = ?, position_s = ?, finished = ? WHERE id = ? AND mark <= ?",
+                [(mark, position, finished, id, mark) for id, mark, position, finished in places])
+            self._db.executemany(
+                """INSERT INTO other_places SELECT ?1, ?2, ?3, ?4 WHERE ?1 NOT IN (SELECT id FROM books)
+                   ON CONFLICT(id) DO UPDATE SET mark = excluded.mark, position_s = excluded.position_s,
+                   finished = excluded.finished WHERE excluded.mark >= mark""", places)
+
+    def remove_book(self, id: str) -> None:
+        """Take a book off the list, keeping the place in case it returns.
+
+        Copy records stay so its files are removed at the next sync.
+        """
+        with self._lock, self._db:
+            self._db.execute("""INSERT OR REPLACE INTO other_places
+                                SELECT id, mark, position_s, finished FROM books WHERE id = ?""", (id,))
+            self._db.execute("DELETE FROM books WHERE id = ?", (id,))
 
     # Players and the files the app put on them
 
@@ -197,3 +278,11 @@ def _episode(row: sqlite3.Row) -> Episode:
     for key in ("pinned", "added", "skipped", "finished"):
         values[key] = bool(values[key])
     return Episode(**values)
+
+
+def _book(row: sqlite3.Row) -> Book:
+    values = dict(row)
+    for key in ("wanted", "finished"):
+        values[key] = bool(values[key])
+    values["chapters"] = tuple(Chapter(**c) for c in json.loads(values["chapters"]))
+    return Book(**values)
