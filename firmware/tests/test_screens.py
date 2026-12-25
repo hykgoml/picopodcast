@@ -34,8 +34,125 @@ def same(a: Image.Image, b: Image.Image) -> bool:
     return ImageChops.difference(a, b).getbbox() is None
 
 
+SOUND_BARS = 8  # in ui_setting_t
+
+
+def test_sound_bars() -> None:
+    p = Player()
+    p.press("YAAA")
+    p.lib.fake_position(1052000, 2500000)
+    p.wait(60)
+    check(p, "bars")
+    before = p.draws
+    p.wait(2000)
+    assert 12 <= p.draws - before <= 50  # they move
+    p.press("A")
+    p.lib.fake_position(4652000, 6100000)
+    p.wait(60)
+    check(p, "bars_paused")
+    before = p.draws
+    p.wait(2000)
+    assert p.draws == before  # nothing to draw
+    p.idle(DARK + 1000)
+    p.lib.fake_toggle()  # from the earbuds, with the screen dark
+    before = p.draws
+    p.wait(2000)
+    assert not p.awake and p.draws == before
+
+
+DARK = 20 * 60000  # without a button press
+
+
+def test_splash() -> None:
+    p = Player()
+    home = p.image()
+    p.lib.fake_splash(1000)
+    p.wait(40)
+    assert not same(p.image(), home)
+    p.wait(1460)
+    check(p, "splash")
+    before, draws = p.image(), p.draws
+    p.wait(400)
+    assert not same(p.image(), before) and 8 <= p.draws - draws <= 11  # it moves
+    p.wait(700)
+    assert same(p.image(), home)
+    p.lib.fake_splash(4000)  # a slow card
+    p.wait(3900)
+    assert not same(p.image(), home)
+    p.wait(200)
+    assert same(p.image(), home)
+    p.lib.fake_splash(999999)  # a card that never answers
+    p.wait(6100)
+    assert same(p.image(), home)
+    p.lib.fake_splash(1000)
+    p.wait(100)
+    p.press("Y")  # any button skips it, and does nothing else
+    assert same(p.image(), home)
+
+
+def test_logo_shortcut_draws_the_same() -> None:
+    p = Player()
+    for ms in range(0, 3000, 70):
+        p.lib.logo_draw(ms, ms < 1500, ms > 0)
+        quick = p.image()
+        p.lib.logo_draw(ms, ms < 1500, False)
+        assert same(quick, p.image()), ms
+
+
+def test_rest() -> None:
+    p = Player()
+    p.press("Y")
+    before = p.image()
+    p.wait(59000)
+    assert same(p.image(), before)
+    p.wait(1100)
+    assert p.awake and not same(p.image(), before)
+    moving = p.image()
+    p.wait(200)
+    assert not same(p.image(), moving)
+    volume = p.volume
+    p.press("-")
+    assert p.volume < volume and not same(p.image(), before)  # volume does not disturb it
+    p.press("A")
+    p.wait(2600)  # the note about the volume goes
+    assert p.awake and same(p.image(), before)
+    p.idle(DARK + 1000)
+    assert not p.awake
+    p.press("A")
+    assert p.awake and same(p.image(), before)
+    p.lib.ui_load_setting(4, 0)  # never turn the screen off
+    p.idle(2 * DARK)
+    assert same(p.image(), before)
+
+
+def test_connect_to_mac() -> None:
+    p = Player()
+    home = p.image()
+    p.press("XA")  # the last row
+    p.wait(60)
+    check(p, "mac_waiting")
+    p.press("B")  # the Mac has not touched it, so it can end at once
+    p.wait(60)
+    assert same(p.image(), home)
+    p.lib.fake_mac(True, True, 0)  # started some other way
+    p.wait(60)
+    check(p, "mac_ready")
+    p.lib.fake_mac(True, True, 1300 * 1024)
+    p.wait(60)
+    check(p, "mac_copying")
+    p.wait(400000)
+    assert p.awake and not same(p.image(), home)  # the screen stays on
+    p.press("B")  # only a warning
+    p.wait(3000)
+    assert not same(p.image(), home)
+    p.press("BB")
+    p.wait(60)
+    assert same(p.image(), home)
+
+
 def test_designs() -> None:
     p = Player()
+    p.lib.ui_load_setting(SOUND_BARS, 0)  # the big clock
     check(p, "home")
     p.press("YAYYYY")
     check(p, "podcasts")
@@ -61,10 +178,87 @@ def test_designs() -> None:
     p.lib.fake_position(4652000, 6100000)
     p.wait(20)
     check(p, "over_an_hour")
-    p.press("BBBBYA")  # back home, then Earbuds (Podcasts is selected on return)
+    p.press("BBBBYYA")  # back home, then Earbuds (Podcasts is selected on return)
     check(p, "earbuds")
     p.press("BYAYY")
     check(p, "settings")
+
+
+def test_books() -> None:
+    p = Player()
+    check(p, "home")
+    p.press("YYA")
+    check(p, "shelves")
+    p.press("YA")
+    check(p, "series")
+    p.press("YA")
+    check(p, "book")
+    p.press("YA")  # opens at the chapter it is in
+    check(p, "book_chapters")
+    p.press("BXA")
+    p.wait(3000)
+    check(p, "book_playing")
+    before = p.image()
+    p.press("X", 3000)  # held: the next chapter, once, and no change of volume
+    after = p.image()
+    p.press("Y", 3000)
+    assert not same(before, after) and p.volume == 70 and p.number("fake_skips") == 0
+    p.press("XY")
+    assert p.number("fake_skips") == 2
+
+
+def test_book_ends() -> None:
+    p = Player()
+    p.press("YYAYAYA")
+    p.press("A")
+    p.lib.fake_book_over()
+    p.wait(60)
+    check(p, "book_over")
+    p.press("A")  # the next in the series
+    p.press("B")
+    p.wait(60)
+    third = p.image()
+    p.press("AA")
+    p.lib.fake_book_over()  # the last one: nothing follows
+    p.wait(60)
+    p.press("B")
+    p.press("B")
+    p.press("A")
+    assert not same(third, p.image())
+    p.press("YYA")
+    check(p, "restart")
+
+
+def test_book_before_its_files_are_read() -> None:
+    p = Player()
+    p.lib.fake_files(False)
+    p.press("YYAYAYA")
+    without = p.image()
+    p.press("YA")
+    p.lib.fake_files(True)
+    p.wait(60)
+    check(p, "book_chapters")  # finds its place once they arrive
+    p.press("BX")
+    assert not same(p.image(), without)
+    check(p, "book")
+
+
+def test_player_info() -> None:
+    p = Player()
+    p.lib.fake_counted(43)
+    p.press("YYYYAX")  # Settings, last row
+    before = p.image()
+    p.press("A")
+    counting = p.image()
+    p.lib.fake_counted(100)
+    p.wait(60)
+    assert not same(counting, p.image())
+    check(p, "info")
+    draws = p.draws
+    p.wait(2000)
+    assert p.draws == draws
+    p.press("AXYB")  # only Back does anything
+    assert same(p.image(), before)
 
 
 def test_skip_and_volume_limits() -> None:
@@ -95,7 +289,7 @@ def test_volume_buttons() -> None:
     assert 40 <= p.volume <= 60
     p.press("-", 5000)
     assert p.volume == 0
-    p.wait(121000)
+    p.idle(DARK + 1000)
     assert not p.awake
     p.press("++")
     assert p.volume == 10 and not p.awake  # works in a pocket
@@ -109,9 +303,9 @@ def test_volume_buttons() -> None:
 def test_screen_sleeps_and_first_press_only_wakes() -> None:
     p = Player()
     before = p.image()
-    p.wait(119000)
-    assert p.awake
-    p.wait(1100)
+    p.idle(DARK - 2000)
+    assert p.awake and not same(before, p.image())  # the logo
+    p.idle(3000)
     assert not p.awake
     p.press("A")
     assert p.awake and same(before, p.image())
@@ -120,7 +314,21 @@ def test_screen_sleeps_and_first_press_only_wakes() -> None:
 def test_playing_press_that_wakes_does_not_skip() -> None:
     p = Player()
     p.press("YAAA")
-    p.wait(121000)
+    p.lib.fake_position(0, 6100000)
+    p.idle(DARK + 1000)
+    assert p.awake  # playing counts as use
+    playing = p.image()
+    p.lib.fake_toggle()
+    p.wait(59000)
+    paused = p.image()
+    p.wait(2000)
+    assert not same(paused, p.image())  # the logo, a minute after it stopped
+    p.lib.fake_toggle()
+    p.wait(1000)
+    assert same(playing.crop((0, 0, W, 80)), p.image().crop((0, 0, W, 80)))  # back, as it plays again
+    p.lib.fake_toggle()
+    p.idle(DARK + 1000)
+    p.lib.fake_toggle()
     assert not p.awake
     p.press("X")
     assert p.awake and p.number("fake_skips") == 0
@@ -131,7 +339,7 @@ def test_playing_press_that_wakes_does_not_skip() -> None:
 def test_lists_wrap_and_repeat() -> None:
     p = Player()
     top = p.image()
-    p.press("YYYY")
+    p.press("YYYYYY")
     assert same(top, p.image())
     p.press("YA")
     start = p.image()
@@ -157,7 +365,7 @@ def test_long_titles_move() -> None:
 
 def test_pairing_and_forgetting() -> None:
     p = Player()
-    p.press("YYAYA")
+    p.press("YYYAYA")
     p.wait(5000)
     if OUT:
         p.image().save(OUT / "pairing.png")

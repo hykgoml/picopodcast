@@ -21,6 +21,7 @@ KEYS = {"a": "A", "b": "B", "x": "X", "y": "Y", "Return": "A", "Escape": "B", "U
 class Window:
     def __init__(self):
         self.player = Player()
+        self.player.lib.fake_splash(1000)
         self.root = tk.Tk()
         self.root.title("PicoPodcast")
         self.root.configure(bg="#1d2420")

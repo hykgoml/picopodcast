@@ -4,6 +4,7 @@
 #include "pico/flash.h"
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
+#include "usb_card.h"
 
 #define RING 16384u // samples, about 0.37 s; a power of two
 #define STACK_WORDS 8192
@@ -15,6 +16,7 @@ static uint32_t stack[STACK_WORDS];
 
 // Written by the decoding core
 static volatile uint32_t written, seeks_done;
+static_assert(sizeof ring >= USB_CARD_SPACE, "the USB drive borrows it");
 static volatile bool at_end, playable, failed;
 static volatile uint32_t tasks_done, duration_ms, longest_job_us;
 static volatile int job_result;
@@ -48,7 +50,7 @@ static void run_task(void) {
         uint32_t began = time_us_32();
         job_result = task.job();
         uint32_t took = time_us_32() - began;
-        if (took > longest_job_us) longest_job_us = took;
+        if (took > longest_job_us && task.job != usb_card_serve) longest_job_us = took; // that one lasts for minutes
         return;
     }
     failed = false;
@@ -152,6 +154,8 @@ bool player_job(int (*job)(void)) {
     tasks_asked++;
     return true;
 }
+
+uint8_t *player_spare_space(void) { return (uint8_t *)ring; }
 
 int player_read(int16_t *out, int samples) {
     int count = 0;

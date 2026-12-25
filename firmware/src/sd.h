@@ -10,6 +10,7 @@ bool sd_read(uint32_t sector, uint8_t *to, uint32_t count);
 bool sd_write(uint32_t sector, const uint8_t *from, uint32_t count);
 bool sd_flush(void); // waits until everything is stored
 bool sd_ready(void); // started and not failed since
+uint32_t sd_sectors(void); // its size, or 0 if it does not say
 bool sd_check(void); // asks the card whether it is still there
 
 // Provided by sd_port.c on the player and by a pretend card in the tests

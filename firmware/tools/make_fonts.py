@@ -42,16 +42,16 @@ def text_font() -> list[str]:
     return out
 
 
-def digits(size: int) -> list[str]:
+def digits(size: int, pad: int = PAD, blur: float = 5) -> list[str]:
     font = ImageFont.truetype(str(SEGMENTS), size)
     advance = round(size * 0.6)
     left, top, right, bottom = font.getbbox("8")
-    width, height = advance + 2 * PAD, int(bottom - top) + 2 * PAD
+    width, height = advance + 2 * pad, int(bottom - top) + 2 * pad
     offset = -(top + bottom) / 2 + height / 2
 
     def lit(char: str) -> Image.Image:
         image = Image.new("L", (width, height))
-        ImageDraw.Draw(image).text((PAD, offset), char, font=font, fill=255)
+        ImageDraw.Draw(image).text((pad, offset), char, font=font, fill=255)
         return image
 
     def array(image: Image.Image) -> str:
@@ -59,15 +59,16 @@ def digits(size: int) -> list[str]:
     out = [f"static const uint8_t digits_{size}[11][{width * height}] = {{", array(lit("8"))]
     for char in "0123456789":
         sharp = lit(char)
-        glow = sharp.filter(ImageFilter.GaussianBlur(5)).point(lambda v: int(v * 0.42))
+        glow = sharp.filter(ImageFilter.GaussianBlur(blur)).point(lambda v: int(v * 0.42))
         pairs = zip(sharp.tobytes(), glow.tobytes(), strict=True)
         both = Image.frombytes("L", sharp.size, bytes(255 - (255 - a) * (255 - b) // 255 for a, b in pairs))
         out.append(array(both))
     out.append("};")
-    out.append(f"const digit_font_t digit_font_{size} = {{{size}, {advance}, {width}, {height}, {PAD}, "
+    out.append(f"const digit_font_t digit_font_{size} = {{{size}, {advance}, {width}, {height}, {pad}, "
                f"{int(bottom - top)}, digits_{size}[0]}};")
     return out
 
 
 lines = ["// Made by tools/make_fonts.py. See third_party/fonts/LICENSES.txt.", '#include "fonts.h"', ""]
-(ROOT / "src/font_data.c").write_text("\n".join(lines + text_font() + digits(104) + digits(84)) + "\n")
+(ROOT / "src/font_data.c").write_text("\n".join(lines + text_font() + digits(104) + digits(84) + digits(52, 8, 2.5)
+                                           + digits(34, 6, 1.7)) + "\n")

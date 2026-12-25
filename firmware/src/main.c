@@ -9,8 +9,11 @@
 #include "gfx.h"
 #include "hardware/watchdog.h"
 #include "light.h"
+#include "logo.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
+#include "platform.h"
+#include "spectrum.h"
 
 static uint32_t draws, draw_us, longest_draw_us;
 static const char key_names[] = "abxy+-";
@@ -21,6 +24,7 @@ static uint32_t light_test_at; // when the light test began, or 0
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
 static void print_status(void) {
+    printf("Built %s, free memory: %" PRIu32 " bytes\n", platform_built, platform_memory());
     app_print_status();
     printf("Screen: %s, drawn %" PRIu32 " times, last %" PRIu32 " us, longest %" PRIu32 "\n",
            ui_awake() ? "on" : "off", draws, draw_us, longest_draw_us);
@@ -49,12 +53,15 @@ static void print_help(void) {
            "play, pause, back, forward, start\n"
            "episodes        list what is on the card\n"
            "open 1          play an episode from that list\n"
+           "books, book 1   list the books, or play one\n"
            "clip            play the built-in test\n"
            "repeat          turn repeating on or off\n"
            "volume 70       0 to 100 (70 is normal)\n"
            "key a [700]     press a, b, x, y, + or -, for so many ms\n"
            "screen          print the picture on the screen\n"
            "light           show each color of the status light\n"
+           "delay 200       how many ms the sound bars wait for the earbuds\n"
+           "mac [look]      let the Mac use the card, or only look at it; mac stop ends it\n"
            "status, reboot\n");
 }
 
@@ -73,6 +80,9 @@ static void run_command(char *line) {
     else if (IS("test")) app_chime();
     else if (IS("episodes")) app_print_episodes();
     else if (IS("open")) app_open(number);
+    else if (IS("books")) app_print_books();
+    else if (IS("book")) app_open_book(number);
+    else if (IS("chapter")) app_screens.step_chapter(number);
     else if (IS("clip")) app_play_clip();
     else if (IS("play")) app_play(true);
     else if (IS("pause")) app_play(false);
@@ -87,6 +97,9 @@ static void run_command(char *line) {
     }
     else if (IS("screen")) print_screen();
     else if (IS("light")) { light_test_at = now_ms(); printf("Blue, green, orange\n"); }
+    else if (IS("delay") && argument) printf("Sound bars wait %d ms\n", spectrum_set_delay(number));
+    else if (IS("mac") && argument && strcmp(argument, "stop") == 0) app_mac_stop();
+    else if (IS("mac")) { if (!app_mac_start(argument != NULL)) printf("There is no card or no computer\n"); }
     else if (IS("status")) print_status();
     else if (IS("reboot")) { printf("Restarting\n"); sleep_ms(50); watchdog_reboot(0, 0, 10); }
     else print_help();
@@ -132,7 +145,7 @@ static void run_screen(void) {
     if (display_busy()) return;
     uint32_t began = time_us_32();
     bool drawn = ui_update(now_ms());
-    int light = ui_awake() ? ui_setting(SET_BRIGHTNESS) : 0;
+    int light = ui_brightness();
     if (drawn) {
         draw_us = time_us_32() - began;
         if (draw_us > longest_draw_us) longest_draw_us = draw_us;
@@ -170,11 +183,14 @@ static void tick(btstack_timer_source_t *timer) {
 
 int main(void) {
     stdio_init_all();
+    display_init();
+    logo_draw(0, true, false); // plain background, so that no noise shows
+    display_send();
     if (cyw43_arch_init()) panic("the wireless chip did not start");
     app_init();
     headphones_start(&app_headphones);
-    display_init();
     ui_start(&app_screens, now_ms());
+    ui_splash();
     static btstack_timer_source_t timer;
     btstack_run_loop_set_timer_handler(&timer, tick);
     btstack_run_loop_set_timer(&timer, 20);

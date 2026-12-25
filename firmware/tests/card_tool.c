@@ -51,12 +51,57 @@ int main(int count, char **words) {
             e->finished = NUMBER();
             card.current = e->id;
         }
+        else if (!strcmp(word, "space")) {
+            int calls = 0;
+            do assert(card_count_space());
+            while (++calls < 100000 && card_space.counted < card_space.total);
+            printf("space %" PRIu32 " %" PRIu32 " %" PRIu32 " calls %d\n", card_space.free, card_space.total, card_space.cluster_bytes, calls);
+        }
+        else if (!strcmp(word, "books")) {
+            printf("lists %d %d books %d kept %d %d\n", card.podcasts_list, card.books_list, card.book_count, card.kept_episodes, card.kept_books);
+            for (int k = 0; k < card.book_count; k++) {
+                const card_book_t *b = &card.books[k];
+                printf("book %016" PRIx64 " [%s] [%s] [%s] [%s] %" PRIu32 " mark %" PRIu32 " at %" PRIu32 " %d\n", b->id, card.text + b->title,
+                       card.text + b->author, card.text + b->series, b->number, b->length_s, b->mark, b->position_s, b->finished);
+            }
+        }
+        else if (!strcmp(word, "bookat")) { // book, seconds, finished
+            card_book_t *b = &card.books[NUMBER()];
+            b->position_s = (uint32_t)NUMBER();
+            b->finished = NUMBER();
+            card.current = b->id;
+        }
+        else if (!strcmp(word, "chapters")) {
+            static card_chapters_t chapters;
+            bool good = card_read_chapters(NUMBER(), &chapters);
+            printf("chapters %d %d\n", good, chapters.count);
+            for (int k = 0; k < chapters.count; k++) printf("%" PRIu32 " %s\n", chapters.list[k].start_ms, chapters.list[k].title);
+        }
+        else if (!strcmp(word, "cover")) {
+            static uint16_t cover[CARD_COVER * CARD_COVER];
+            bool good = card_read_cover(NUMBER(), cover);
+            printf("cover %d %04x %04x\n", good, cover[0], cover[CARD_COVER * CARD_COVER - 1]);
+        }
+        else if (!strcmp(word, "hop")) { // reads a book at places all over it, checking against the original
+            uint32_t size = card_open_book(NUMBER());
+            FILE *original = fopen(words[++i], "rb");
+            uint8_t got[1000], want[1000];
+            uint32_t reads = fake.reads;
+            for (int k = 0; k < 200; k++) {
+                uint32_t at = (uint32_t)((uint64_t)rand() * (size - 1000) / RAND_MAX);
+                assert(card_read(NULL, at, got, 1000) == 1000);
+                fseek(original, (long)at, SEEK_SET);
+                assert(fread(want, 1, 1000, original) == 1000 && !memcmp(got, want, 1000));
+            }
+            printf("hopped %" PRIu32 " reads %" PRIu32 "\n", size, fake.reads - reads);
+            fclose(original);
+        }
         else if (!strcmp(word, "save")) printf("saved %d\n", card_save_progress());
         else if (!strcmp(word, "player")) {
             static char text[2048];
             card_headphones_t headphones[] = {{"Ear\"Fun\\ \xC3\xA9", true}, {"Cut \xC3", false}};
             uint32_t handled[] = {1, 2, 3};
-            int settings[] = {10, 45, 60, 50, 0, 0, 15, 2};
+            int settings[] = {10, 45, 60, 50, 0, 0, 15, 2, 1};
             assert(card_player_json(text, sizeof text, headphones, 2, handled, settings, 65));
             assert(!card_player_json(text, 100, headphones, 2, handled, settings, 65));
             assert(card_player_json(text, sizeof text, headphones, 2, handled, settings, 65));

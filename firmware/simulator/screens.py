@@ -15,7 +15,7 @@ STEP = 20
 class Player:
     def __init__(self):
         out = Path(tempfile.mkdtemp()) / "screens.dylib"
-        sources = [ROOT / "src" / f for f in ("ui.c", "gfx.c", "font_data.c")] + [ROOT / "simulator/fake_player.c"]
+        sources = [ROOT / "src" / f for f in ("ui.c", "gfx.c", "font_data.c", "logo.c", "logo_data.c")] + [ROOT / "simulator/fake_player.c"]
         subprocess.run(["cc", "-std=c11", "-O1", "-Wall", "-Wextra", "-fsanitize=undefined", "-fno-sanitize-recover=all",
                         "-dynamiclib", f"-I{ROOT / 'src'}", *map(str, sources), "-o", str(out)], check=True)
         self.lib = ctypes.CDLL(str(out))
@@ -34,6 +34,13 @@ class Player:
         for _ in range(0, ms, STEP):
             self.now += STEP
             self.lib.fake_pass(STEP)
+            self.draws += self.lib.ui_update(self.now)
+
+    def idle(self, ms: int) -> None:
+        """Like wait, but quicker for long times: the screen is only looked at once a second."""
+        for _ in range(0, ms, 1000):
+            self.now += 1000
+            self.lib.fake_pass(1000)
             self.draws += self.lib.ui_update(self.now)
 
     def key(self, key: str, down: bool) -> None:

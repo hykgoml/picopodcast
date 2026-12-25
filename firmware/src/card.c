@@ -7,20 +7,24 @@
 #include "json.h"
 #include "sd.h"
 
-#define FOLDER "/podcasts/"
+#define FOLDER "/Podcasts/"
+#define BOOKS "/Books/"
 #define PROGRESS FOLDER "progress.json"
 #define PLAYER FOLDER "player.json"
 #define TITLE_MAX 120
 
 card_library_t card;
+card_space_t card_space;
 
 static FATFS volume;
 static FIL audio;
 static bool audio_open;
+static const char *book_folder; // cards from before 2026-12-25 have books among the podcasts, until the next sync
+static DWORD audio_map[512]; // where the pieces of an open book are, so that jumping about is quick
 
 static const char *const setting_names[CARD_SETTINGS] = {
     "skip_back_s", "skip_forward_s", "max_volume", "brightness", "screen_timeout_s", "autoplay", "sleep_timer_min",
-    "status_light"};
+    "status_light", "sound_bars"};
 static const char *const request_names[REQUESTS] = {"pair_headphones", "forget_headphones", "clear_progress"};
 
 // Reading JSON files
@@ -192,14 +196,108 @@ static bool read_library(const char *key) {
     return kind == JSON_ARRAY_END;
 }
 
+// books.json
+
+static bool read_book(void) {
+    card_book_t b = {0};
+    json_kind_t kind;
+    bool titled = false, fits = card.book_count < CARD_BOOKS;
+    const card_book_t *before = card.book_count ? &card.books[card.book_count - 1] : NULL;
+    while (json_key(&json, &kind)) {
+        char key[16];
+        copy_key(key, sizeof key);
+        kind = json_next(&json);
+        if (kind == JSON_STRING && strcmp(key, "id") == 0) {
+            parse_id(json.text, &b.id);
+        } else if (kind == JSON_STRING && strcmp(key, "title") == 0) {
+            if (fits && !titled) titled = fits = keep_text(json.text, &b.title);
+        } else if (kind == JSON_STRING && strcmp(key, "author") == 0) {
+            if (fits && !b.author) fits = keep_text(json.text, &b.author);
+        } else if (kind == JSON_STRING && strcmp(key, "series") == 0) {
+            if (!fits || b.series || !json.text[0]) continue;
+            uint32_t start = card.text_used;
+            fits = keep_text(json.text, &b.series);
+            if (fits && before && before->series && strcmp(card.text + before->series, card.text + b.series) == 0) {
+                b.series = before->series;
+                card.text_used = start;
+            }
+        } else if (kind == JSON_STRING && strcmp(key, "number") == 0) {
+            copy_key(b.number, sizeof b.number);
+        } else if (kind == JSON_STRING && strcmp(key, "path") == 0) {
+            b.path_at = json.start;
+        } else if (kind == JSON_NUMBER && json.number >= 0 && json.number < INT32_MAX) {
+            uint32_t value = (uint32_t)json.number;
+            if (strcmp(key, "duration_s") == 0) b.length_s = value;
+            if (strcmp(key, "position_s") == 0) b.mac_position_s = value;
+            if (strcmp(key, "mark") == 0) b.mark = value;
+        } else if (kind == JSON_TRUE && strcmp(key, "finished") == 0) {
+            b.mac_finished = true;
+        } else if (!json_skip(&json, kind)) {
+            return false;
+        }
+    }
+    if (kind != JSON_OBJECT_END) return false;
+    if (fits && titled && b.id && b.path_at) card.books[card.book_count++] = b;
+    return true;
+}
+
+static bool read_books(const char *key) {
+    json_kind_t kind = json_next(&json);
+    if (kind == JSON_NUMBER && strcmp(key, "cleared") == 0) {
+        card.books_cleared = (uint32_t)json.number;
+        return true;
+    }
+    if (kind != JSON_ARRAY || strcmp(key, "books") != 0) return json_skip(&json, kind);
+    while ((kind = json_next(&json)) == JSON_OBJECT)
+        if (!read_book()) return false;
+    return kind == JSON_ARRAY_END;
+}
+
 // progress.json
+
+static bool read_book_place(void) {
+    uint64_t id;
+    card_book_t place = {0}, *book = NULL;
+    bool known = parse_id(json.text, &id), marked = false, placed = false;
+    place.id = id;
+    json_kind_t kind = json_next(&json);
+    if (kind != JSON_OBJECT) return json_skip(&json, kind);
+    while (json_key(&json, &kind)) {
+        char key[16];
+        copy_key(key, sizeof key);
+        kind = json_next(&json);
+        bool number = kind == JSON_NUMBER && json.number >= 0 && json.number < INT32_MAX;
+        if (number && strcmp(key, "mark") == 0) place.mark = (uint32_t)json.number, marked = true;
+        else if (number && strcmp(key, "position_s") == 0) place.position_s = (uint32_t)json.number, placed = true;
+        else if (kind == JSON_TRUE && strcmp(key, "finished") == 0) place.finished = true;
+        else if (!json_skip(&json, kind)) return false;
+    }
+    if (kind != JSON_OBJECT_END) return false;
+    if (!known || !marked || !placed) return true;
+    if (card.books_list != LIST_READY) {
+        if (card.kept_books < CARD_BOOKS) card.books[card.kept_books++] = place;
+        return true;
+    }
+    for (int i = 0; i < card.book_count && !book; i++)
+        if (card.books[i].id == id) book = &card.books[i];
+    if (book && book->mark == place.mark) { // otherwise the Mac has changed it since
+        book->position_s = place.position_s;
+        book->finished = place.finished;
+    }
+    return true;
+}
 
 static bool read_position(void) {
     uint64_t id;
     card_episode_t *episode = NULL;
-    if (parse_id(json.text, &id))
+    if (parse_id(json.text, &id)) {
         for (int i = 0; i < card.episode_count && !episode; i++)
             if (card.episodes[i].id == id) episode = &card.episodes[i];
+        if (card.podcasts_list != LIST_READY && card.kept_episodes < CARD_EPISODES) {
+            episode = &card.episodes[card.kept_episodes++];
+            *episode = (card_episode_t){.id = id};
+        }
+    }
     json_kind_t kind = json_next(&json);
     if (kind != JSON_OBJECT) return json_skip(&json, kind);
     while (json_key(&json, &kind)) {
@@ -223,18 +321,42 @@ static bool read_progress(const char *key) {
         while (json_key(&json, &kind))
             if (!read_position()) return false;
         return kind == JSON_OBJECT_END;
+    } else if (kind == JSON_OBJECT && strcmp(key, "books") == 0) {
+        while (json_key(&json, &kind))
+            if (!read_book_place()) return false;
+        return kind == JSON_OBJECT_END;
     } else {
         return json_skip(&json, kind);
     }
     return true;
 }
 
-static void forget_progress(void) {
+// Back to how things are without progress.json: unplayed, except that the Mac may know
+// places in books, which count unless they are from before the last request to clear them.
+static void places_from_mac(void) {
     card.current = 0;
+    card.kept_episodes = card.kept_books = 0;
+    bool use = card.books_cleared == card.requests[REQUEST_CLEAR];
+    for (int i = 0; i < card.book_count; i++) {
+        card_book_t *b = &card.books[i];
+        b->position_s = use ? b->mac_position_s : 0;
+        b->finished = use && b->mac_finished;
+    }
     for (int i = 0; i < card.episode_count; i++) {
         card.episodes[i].position_s = 0;
         card.episodes[i].finished = false;
     }
+}
+
+static void clear_progress(void) {
+    int kept = card.kept_books; // these keep their marks
+    places_from_mac();
+    card.kept_books = kept;
+    for (int i = 0; i < kept; i++) {
+        card.books[i].position_s = 0;
+        card.books[i].finished = false;
+    }
+    card.cleared = card.requests[REQUEST_CLEAR];
 }
 
 // settings.json and player.json
@@ -283,6 +405,10 @@ static void nothing_known(int *values) {
     for (int i = 0; i < CARD_SETTINGS; i++) values[i] = -1;
 }
 
+static card_list_t list_state(read_t read) {
+    return read == READ_OK ? LIST_READY : read == READ_ABSENT ? LIST_ABSENT : read == READ_VERSION ? LIST_VERSION : LIST_DAMAGED;
+}
+
 card_state_t card_load(void) {
     audio_open = false;
     memset(&card, 0, sizeof card);
@@ -290,6 +416,7 @@ card_state_t card_load(void) {
     nothing_known(card.from_mac);
     nothing_known(card.seen);
     nothing_known(card.own);
+    memset(&card_space, 0, sizeof card_space);
     f_mount(NULL, "", 0);
     if (!sd_start()) return CARD_NONE;
     FRESULT mounted = f_mount(&volume, "", 1);
@@ -301,34 +428,62 @@ card_state_t card_load(void) {
     if (player == READ_ABSENT || player == READ_DAMAGED) player = read_json(FOLDER "player.new", read_player);
     if (player == READ_FAILED) return CARD_NONE;
 
-    read_t library = read_json(FOLDER "library.json", read_library);
-    if (library != READ_OK) {
-        card.show_count = card.episode_count = 0;
-        return library == READ_FAILED ? CARD_NONE : library == READ_ABSENT ? CARD_EMPTY
-               : library == READ_VERSION ? CARD_VERSION : CARD_DAMAGED;
+    card.text_used = 1; // so that offset 0 means none
+    book_folder = BOOKS;
+    read_t books = read_json(BOOKS "books.json", read_books);
+    if (books == READ_ABSENT) {
+        books = read_json(FOLDER "books.json", read_books);
+        if (books != READ_ABSENT) book_folder = FOLDER;
     }
+    if (books == READ_FAILED) return CARD_NONE;
+    card.books_list = list_state(books);
+    if (books != READ_OK) card.book_count = 0;
+    read_t library = read_json(FOLDER "library.json", read_library);
+    if (library == READ_FAILED) return CARD_NONE;
+    card.podcasts_list = list_state(library);
+    if (library != READ_OK) card.show_count = card.episode_count = 0;
+    if (card.episode_count + card.book_count == 0)
+        return library == READ_VERSION || books == READ_VERSION ? CARD_VERSION
+               : library == READ_DAMAGED || books == READ_DAMAGED ? CARD_DAMAGED : CARD_EMPTY;
+    places_from_mac();
 
     read_t progress = read_json(PROGRESS, read_progress);
     if (progress == READ_ABSENT || progress == READ_DAMAGED) {
         // The power may have gone between removing the old file and renaming the new one
-        forget_progress();
+        places_from_mac();
         progress = read_json(FOLDER "progress.new", read_progress);
         if (progress != READ_OK) {
-            forget_progress();
+            places_from_mac();
             card.cleared = 0;
         }
     }
     if (progress == READ_FAILED) return CARD_NONE;
     card.keep_progress = progress == READ_VERSION;
     if (card.cleared != card.requests[REQUEST_CLEAR] && !card.keep_progress) {
-        forget_progress();
-        card.cleared = card.requests[REQUEST_CLEAR];
+        clear_progress();
         if (!card_save_progress()) return CARD_NONE;
     }
-    return card.episode_count ? CARD_READY : CARD_EMPTY;
+    return CARD_READY;
 }
 
 bool card_here(void) { return sd_check(); }
+
+bool card_count_space(void) {
+    static uint32_t entries[512]; // of the file table, 4 sectors at a time
+    if (volume.fs_type != FS_FAT32 && volume.fs_type != FS_FAT16) return true;
+    const uint32_t size = volume.fs_type == FS_FAT32 ? 4 : 2, fits = sizeof entries / size;
+    card_space.total = volume.n_fatent - 2;
+    card_space.cluster_bytes = volume.csize * 512u;
+    for (int piece = 0; piece < 8 && card_space.counted < card_space.total; piece++) {
+        uint32_t entry = card_space.counted + 2, first = entry / fits * fits; // the first two are not clusters
+        uint32_t end = volume.n_fatent - first < fits ? volume.n_fatent - first : fits;
+        if (!sd_read((uint32_t)volume.fatbase + first * size / 512, (uint8_t *)entries, (end * size + 511) / 512)) return false;
+        for (uint32_t i = entry - first; i < end; i++)
+            card_space.free += size == 4 ? (entries[i] & 0x0FFFFFFF) == 0 : ((const uint16_t *)entries)[i] == 0;
+        card_space.counted = first + end - 2;
+    }
+    return true;
+}
 
 // Writing. A new file is finished before the old one goes, so losing power at any
 // moment leaves one of them whole.
@@ -372,11 +527,19 @@ bool card_save_progress(void) {
     if (card.current) put("\n\"current\": \"%016" PRIx64 "\",", card.current);
     put("\n\"episodes\": {");
     const char *comma = "";
-    for (int i = 0; i < card.episode_count; i++) {
+    for (int i = 0; i < card.episode_count + card.kept_episodes; i++) {
         const card_episode_t *e = &card.episodes[i];
         if (!e->position_s && !e->finished) continue;
         put("%s\n\"%016" PRIx64 "\": {\"position_s\": %" PRIu32 ", \"finished\": %s}", comma, e->id, e->position_s,
             e->finished ? "true" : "false");
+        comma = ",";
+    }
+    put("\n},\n\"books\": {");
+    comma = "";
+    for (int i = 0; i < card.book_count + card.kept_books; i++) {
+        const card_book_t *b = &card.books[i];
+        put("%s\n\"%016" PRIx64 "\": {\"mark\": %" PRIu32 ", \"position_s\": %" PRIu32 ", \"finished\": %s}", comma, b->id,
+            b->mark, b->position_s, b->finished ? "true" : "false");
         comma = ",";
     }
     put("\n}}\n");
@@ -451,26 +614,115 @@ bool card_player_json(char *to, size_t size, const card_headphones_t *headphones
     return t.good;
 }
 
-// Episodes
+// Episodes and books
 
-uint32_t card_open(int index) {
-    static char path[sizeof FOLDER + sizeof json.text];
-    if (audio_open) f_close(&audio);
-    audio_open = false;
-    if (index < 0 || index >= card.episode_count) return 0;
+// Finds a path kept in one of the lists and puts it, with an ending, after its folder
+static const char *find_path(const char *list, uint32_t at, const char *folder, const char *ending) {
+    static char path[sizeof FOLDER + sizeof json.text + 8];
     memset(&reader, 0, sizeof reader);
-    if (f_open(&reader.file, FOLDER "library.json", FA_READ) != FR_OK) return 0;
-    bool found = f_lseek(&reader.file, card.episodes[index].path_at) == FR_OK;
+    if (f_open(&reader.file, list, FA_READ) != FR_OK) return NULL;
+    bool found = f_lseek(&reader.file, at) == FR_OK;
     json_start(&json, next_byte, &reader);
     found = found && json_next(&json) == JSON_STRING && !reader.failed;
     f_close(&reader.file);
-    // Paths stay inside the podcasts folder
+    // Paths stay inside the folder
     if (!found || !json.text[0] || json.text[0] == '/' || strstr(json.text, "..") == json.text ||
-        strstr(json.text, "/../")) return 0;
-    snprintf(path, sizeof path, "%s%s", FOLDER, json.text);
-    if (f_open(&audio, path, FA_READ) != FR_OK) return 0;
+        strstr(json.text, "/../")) return NULL;
+    snprintf(path, sizeof path, "%s%s%s", folder, json.text, ending);
+    return path;
+}
+
+static uint32_t open_audio(const char *path) {
+    if (!path || f_open(&audio, path, FA_READ) != FR_OK) return 0;
     audio_open = true;
     return (uint32_t)f_size(&audio);
+}
+
+static void close_audio(void) {
+    if (audio_open) f_close(&audio);
+    audio_open = false;
+}
+
+uint32_t card_open(int index) {
+    close_audio();
+    if (index < 0 || index >= card.episode_count) return 0;
+    return open_audio(find_path(FOLDER "library.json", card.episodes[index].path_at, FOLDER, ""));
+}
+
+static const char *book_path(int index, const char *ending) {
+    if (index < 0 || index >= card.book_count) return NULL;
+    const char *list = book_folder[1] == 'B' ? BOOKS "books.json" : FOLDER "books.json";
+    return find_path(list, card.books[index].path_at, book_folder, ending);
+}
+
+uint32_t card_open_book(int index) {
+    close_audio();
+    uint32_t size = open_audio(book_path(index, ".mp3"));
+    if (!size) return 0;
+    audio_map[0] = sizeof audio_map / sizeof *audio_map;
+    audio.cltbl = audio_map;
+    if (f_lseek(&audio, CREATE_LINKMAP) != FR_OK) audio.cltbl = NULL; // in too many pieces: slower, but works
+    return size;
+}
+
+static card_chapters_t *chapters;
+
+static bool read_chapter(void) {
+    json_kind_t kind;
+    int at = chapters->count;
+    bool fits = at < CARD_CHAPTERS, timed = false;
+    if (fits) memset(&chapters->list[at], 0, sizeof chapters->list[at]);
+    while (json_key(&json, &kind)) {
+        bool title = strcmp(json.text, "title") == 0, start = strcmp(json.text, "start_ms") == 0;
+        kind = json_next(&json);
+        if (title && kind == JSON_STRING) {
+            size_t length = strlen(json.text), most = sizeof chapters->list[0].title - 1;
+            if (length > most)
+                for (length = most; length > 0 && ((uint8_t)json.text[length] & 0xC0) == 0x80;) length--;
+            if (fits) memcpy(chapters->list[at].title, json.text, length);
+        } else if (start && kind == JSON_NUMBER && json.number >= 0 && json.number < UINT32_MAX) {
+            if (fits) chapters->list[at].start_ms = (uint32_t)json.number;
+            timed = true;
+        } else if (!json_skip(&json, kind)) {
+            return false;
+        }
+    }
+    if (kind != JSON_OBJECT_END) return false;
+    // The first is at 0 and each comes after the one before
+    if (fits && timed && (at ? chapters->list[at].start_ms > chapters->list[at - 1].start_ms : chapters->list[0].start_ms == 0))
+        chapters->count++;
+    return true;
+}
+
+static bool read_chapters(const char *key) {
+    if (strcmp(key, "chapters") != 0) return skip_value();
+    if (json_next(&json) != JSON_ARRAY) return false;
+    json_kind_t kind;
+    while ((kind = json_next(&json)) == JSON_OBJECT)
+        if (!read_chapter()) return false;
+    return kind == JSON_ARRAY_END;
+}
+
+bool card_read_chapters(int index, card_chapters_t *to) {
+    chapters = to;
+    to->count = 0;
+    const char *path = book_path(index, ".json");
+    if (path && read_json(path, read_chapters) == READ_OK && to->count) return true;
+    to->count = 1;
+    to->list[0].start_ms = 0;
+    snprintf(to->list[0].title, sizeof to->list[0].title, "Whole book");
+    return false;
+}
+
+bool card_read_cover(int index, uint16_t to[CARD_COVER * CARD_COVER]) {
+    static FIL file;
+    const UINT size = CARD_COVER * CARD_COVER * 2;
+    UINT got = 0;
+    const char *path = book_path(index, ".cover");
+    if (!path || f_open(&file, path, FA_READ) != FR_OK) return false;
+    bool good = f_size(&file) == size && f_read(&file, to, size, &got) == FR_OK && got == size;
+    f_close(&file);
+    return good;
 }
 
 size_t card_read(void *context, uint32_t offset, uint8_t *to, size_t len) {

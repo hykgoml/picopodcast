@@ -16,4 +16,4 @@ typedef struct {
     int size, advance, width, height, pad, digit_height;
     const uint8_t *pixels; // 0 to 255; first all segments, then 0 to 9
 } digit_font_t;
-extern const digit_font_t digit_font_104, digit_font_84;
+extern const digit_font_t digit_font_104, digit_font_84, digit_font_52, digit_font_34;

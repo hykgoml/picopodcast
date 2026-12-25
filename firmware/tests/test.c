@@ -7,6 +7,7 @@
 #include "decoder.h"
 #include "known.h"
 #include "light.h"
+#include "spectrum.h"
 
 static uint8_t *file;
 static uint32_t file_size;
@@ -149,10 +150,78 @@ static void test_light(void) {
     assert(lit_ms(no_card, LIGHT_ORANGE, 5000) == 5000);
 }
 
+// Plays a tone and returns the bars, looking every 40 ms as the screen does
+static uint32_t bars_clock = 1000;
+static bars_t bars_for(double hz, double size, bool playing, uint32_t ms) {
+    static uint32_t at;
+    bars_t bars = {0};
+    for (uint32_t i = 0; i < ms; i += 40, bars_clock += 40) {
+        int16_t sound[1764];
+        for (int k = 0; k < 1764; k++, at++) sound[k] = (int16_t)(size * sin(2 * M_PI * hz * at / SAMPLE_RATE));
+        spectrum_add(sound, 1764);
+        spectrum_update(&bars, playing, bars_clock);
+    }
+    return bars;
+}
+
+static int highest(bars_t bars) {
+    int best = 0;
+    for (int b = 1; b < BARS; b++) if (bars.level[b] > bars.level[best]) best = b;
+    return best;
+}
+
+static void test_spectrum(void) {
+    assert(spectrum_set_delay(-5) == 0 && spectrum_set_delay(9999) < 372);
+    assert(spectrum_set_delay(SPECTRUM_DELAY_MS) == SPECTRUM_DELAY_MS);
+    bars_t none = {0}, bars = bars_for(0, 0, true, 1000);
+    assert(memcmp(&bars, &none, sizeof bars) == 0); // silence
+    static const double tones[][2] = {{108, 0}, {430, 5}, {1000, 8}, {3000, 12}, {7000, 15}}; // Hz, bar
+    for (int i = 0; i < 5; i++) {
+        bars = bars_for(tones[i][0], 8000, true, 3000);
+        assert(highest(bars) == (int)tones[i][1] && bars.level[highest(bars)] == BAR_ROWS);
+        assert(bars.level[(highest(bars) + 8) % BARS] == 0); // only near its pitch
+    }
+    bars = bars_for(1000, 1500, true, 3000);
+    assert(bars.level[8] < BAR_ROWS);           // quieter than what came before
+    bars = bars_for(1000, 1500, true, 20000);
+    assert(bars.level[8] == BAR_ROWS);          // then adjusts to it
+    bars = bars_for(1000, 1500, true, 160);
+    bars = bars_for(0, 0, true, 160);
+    assert(bars.level[8] >= BAR_ROWS - 1);      // the earbuds are still playing it
+    bars = bars_for(1000, 1500, true, 1000);
+    bars = bars_for(1000, 1500, false, 200);
+    assert(bars.level[8] > 0 && bars.level[8] < BAR_ROWS && bars.peak[8] == BAR_ROWS); // falls, the peak hangs
+    bars = bars_for(1000, 1500, false, 2000);
+    assert(memcmp(&bars, &none, sizeof bars) == 0);
+}
+
+// Speech should use the whole height, and not sit at the top
+static void test_spectrum_of_speech(const char *raw) {
+    uint32_t size;
+    const int16_t *sound = (const int16_t *)load(raw, &size);
+    double sum[BARS] = {0};
+    int most[BARS] = {0}, looks = 0;
+    for (uint32_t at = 0; at + 1764 <= size / 2; at += 1764, looks++, bars_clock += 40) {
+        bars_t bars;
+        spectrum_add(sound + at, 1764);
+        spectrum_update(&bars, true, bars_clock);
+        for (int b = 0; b < BARS; b++) {
+            sum[b] += bars.level[b];
+            if (bars.level[b] > most[b]) most[b] = bars.level[b];
+        }
+    }
+    printf("average bars, low to high:");
+    for (int b = 0; b < BARS; b++) printf(" %.1f/%d", sum[b] / looks, most[b]);
+    puts("");
+    for (int b = 0; b < BARS; b++) assert(most[b] >= 6 && sum[b] / looks > 1 && sum[b] / looks < 8);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 3);
     test_known();
     test_light();
+    test_spectrum();
+    test_spectrum_of_speech(argv[2]);
     test_decoder(argv[1], argv[2]);
     puts("ok");
 }

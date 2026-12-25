@@ -10,6 +10,7 @@
 #include "fake_card.h"
 #include "platform.h"
 #include "player.h"
+#include "usb_card.h"
 
 const uint8_t clip_start[1], clip_end[1];
 
@@ -69,8 +70,10 @@ bool player_job(int (*what)(void)) {
     job = what, busy = true;
     return true;
 }
+static bool working;
 static void second_core(void) {
-    if (!busy) return;
+    if (!busy || working) return;
+    working = true;
     if (job) {
         result = job();
     } else {
@@ -80,7 +83,11 @@ static void second_core(void) {
         if (playable) decoder_seek(&decoder, start);
         else failed = true;
     }
-    busy = false;
+    busy = working = false;
+}
+uint8_t *player_spare_space(void) {
+    static uint8_t space[USB_CARD_SPACE];
+    return space;
 }
 int player_read(int16_t *out, int samples) {
     memset(out, 0, (size_t)samples * 2);
@@ -166,8 +173,100 @@ static void press(const char *keys) {
     }
 }
 
+// The Mac at the other end of the cable. It turns one image into another, a request at a
+// time, whenever the second core rests; then it ends the session in one of several ways.
+
+static bool computer = true;
+static FILE *mac_old, *mac_new; // the card as the Mac was given it, and as it leaves it
+static const char *image_name;
+static const char *mac_end = "eject";
+static uint32_t mac_reads, mac_writes, mac_asked_again;
+
+uint32_t platform_memory(void) { return 50000; }
+const char *const platform_built = "Dec 25 2026 14:02:33";
+bool platform_computer(void) { return computer; }
+
+static void remember_card(void) {
+    static uint8_t some[65536];
+    char name[1000];
+    snprintf(name, sizeof name, "%s.lent", image_name);
+    FILE *from = fopen(image_name, "rb");
+    mac_old = fopen(name, "w+b");
+    assert(from && mac_old);
+    for (size_t got; (got = fread(some, 1, sizeof some, from)) > 0;) fwrite(some, 1, got, mac_old);
+    fclose(from);
+}
+
+static void sector_of(FILE *image, uint32_t sector, uint8_t *to, uint32_t count) {
+    fseek(image, (long)sector * 512, SEEK_SET);
+    assert(fread(to, 512, count, image) == count);
+}
+
+void platform_idle(void) {
+    static enum { LOOKING, JUMPING, WRITING, CHECKING, DONE } stage;
+    static uint32_t sector, jumps;
+    static uint8_t got[4096], want[4096];
+    uint32_t size = usb_card_sectors(), count = size - sector < 8 ? size - sector : 8;
+    clock_now++;
+    if (!mac_new) {
+        clock_now += 19;
+        app_tick();
+        ui_update(clock_now);
+        if (!usb_card_open()) return;
+        stage = DONE;
+    }
+    if (!mac_old && mac_new) remember_card();
+    if (stage == LOOKING || stage == JUMPING || stage == CHECKING) { // is everything as it should be?
+        FILE *right = stage == CHECKING ? mac_new : mac_old;
+        if (stage == JUMPING) count = 1 + jumps % 8;
+        int32_t bytes = usb_card_read(sector, got, count * 512);
+        if (bytes == 0) mac_asked_again++;
+        if (bytes < 0) { printf("mac read failed\n"); stage = DONE; mac_end = "unplug"; return; }
+        sector_of(right, sector, want, (uint32_t)bytes / 512);
+        assert(memcmp(got, want, (size_t)bytes) == 0);
+        mac_reads += (uint32_t)bytes / 512;
+        if (stage == JUMPING) {
+            if (bytes) sector = (uint32_t)rand() % (size - 8), jumps++;
+            if (jumps == 500) sector = 0, stage = WRITING;
+        } else {
+            sector += (uint32_t)bytes / 512;
+            if (sector >= (stage == LOOKING ? 20000 : size)) sector = 0, stage = stage == LOOKING ? JUMPING : DONE;
+        }
+    } else if (stage == WRITING) {
+        static uint32_t have;
+        while (!have && sector < size) { // the next few sectors that differ
+            count = size - sector < 8 ? size - sector : 8;
+            sector_of(mac_old, sector, got, count);
+            sector_of(mac_new, sector, want, count);
+            if (memcmp(got, want, count * 512)) have = count;
+            else sector += count;
+        }
+        if (!have) {
+            sector = 0;
+            stage = CHECKING;
+            return;
+        }
+        int32_t bytes = usb_card_write(sector, want, have * 512);
+        if (bytes < 0) { printf("mac write failed\n"); stage = DONE; mac_end = "unplug"; return; }
+        memmove(want, want + bytes, sizeof want - (size_t)bytes);
+        sector += (uint32_t)bytes / 512;
+        have -= (uint32_t)bytes / 512;
+        mac_writes += (uint32_t)bytes / 512;
+    } else if (!strcmp(mac_end, "eject")) {
+        if (usb_card_stored()) usb_card_eject();
+    } else if (!strcmp(mac_end, "unplug")) {
+        computer = false;
+        clock_now += 20;
+        app_tick();
+    } else if (!strcmp(mac_end, "stop")) {
+        press("B");
+        assert(usb_card_open()); // only a warning so far
+        press("B");
+    }
+}
+
 int main(int count, char **words) {
-    fake_open(words[1]);
+    fake_open(image_name = words[1]);
     app_init();
     ui_start(&app_screens, clock_now);
     for (int i = 2; i < count; i++) {
@@ -191,13 +290,35 @@ int main(int count, char **words) {
             ui_load_setting((ui_setting_t)which_setting, atoi(words[++i]));
             app_screens.setting_changed((ui_setting_t)which_setting);
         }
+        else if (!strcmp(word, "alone")) computer = false; // no computer on the cable
+        else if (!strcmp(word, "mac")) { // the image it makes, and how it ends
+            mac_new = fopen(words[++i], "rb");
+            assert(mac_new);
+            mac_end = words[++i];
+        }
+        else if (!strcmp(word, "mistakes")) fake.mistakes = atoi(words[++i]);
+        else if (!strcmp(word, "cut")) fake.cut_after = atoi(words[++i]);
+        else if (!strcmp(word, "chapter")) app_screens.step_chapter(atoi(words[++i]));
+        else if (!strcmp(word, "look")) app_mac_start(true);
+        else if (!strcmp(word, "macdid")) printf("macdid read %" PRIu32 " wrote %" PRIu32 " again %" PRIu32 "\n", mac_reads, mac_writes, mac_asked_again);
         else if (!strcmp(word, "now")) {
             ui_playing_t p = app_screens.playing();
             const char *note = app_screens.card_note();
+            if (p.book >= 0) {
+                ui_chapter_t c = app_screens.chapter(p.book, app_screens.chapter_now(p.book));
+                printf("now book|%s|%s|%s|%" PRIu32 " of %" PRIu32 "|%s\n", app_screens.book(p.book).title, c.title,
+                       p.playing ? "playing" : "paused", p.position_ms / 1000, p.length_ms / 1000, p.book_over ? "over" : "-");
+                continue;
+            }
             printf("now %s|%s|%s|%" PRIu32 " of %" PRIu32 "|vol %d|%s\n",
                    p.loaded ? app_screens.show_title(p.show) : "-",
                    p.loaded ? app_screens.episode(p.show, p.episode).title : "-", p.playing ? "playing" : "paused",
                    p.position_ms / 1000, p.length_ms / 1000, p.volume, note ? note : "ready");
+        }
+        else if (!strcmp(word, "info")) {
+            ui_info_t n = app_screens.info();
+            printf("extra info %s %" PRIu32 " of %" PRIu32 " MB, %d%%, %d and %d\n", n.card_note ? n.card_note : "-", n.free_mb, n.card_mb,
+                   n.counted, n.episodes, n.books);
         }
         else if (!strcmp(word, "extra"))
             printf("extra forgotten %d searches %d flash %" PRIu32 " %" PRIu32 " %" PRIu32 " written %d cardwrites %" PRIu32

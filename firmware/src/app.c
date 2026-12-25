@@ -6,6 +6,8 @@
 #include "card.h"
 #include "platform.h"
 #include "player.h"
+#include "spectrum.h"
+#include "usb_card.h"
 
 #define CHIME_SAMPLES (SAMPLE_RATE * 6 / 10)
 #define SAVE_PLAYING_MS 30000 // how much of your place losing power can cost
@@ -15,9 +17,15 @@
 
 extern const uint8_t clip_start[], clip_end[]; // for testing without a card
 
-// What is loaded: an episode's index in card.episodes, or one of these
+// What is loaded: an episode's index in card.episodes, a book's in card.books after
+// BOOK, or one of these
 #define NOTHING -1
 #define CLIP -2
+#define BOOK 10000
+#define STEP_BACK_MS 10000       // on returning to a book
+#define LONG_PAUSE_MS (5 * 60000) // counts as returning
+#define COUNT_MS 60 // between pieces of the free space, leaving time for sound
+#define INTO_CHAPTER_MS 5000     // further in than this, "previous" is the start of this one
 static int loaded = NOTHING, loaded_show;
 static bool must_open; // loaded is not open yet; it will start at open_ms
 static uint32_t open_ms;
@@ -26,6 +34,23 @@ static uint32_t sleep_at; // when the sleep timer ends, or 0
 static int volume = 70, chime_at = CHIME_SAMPLES;
 static int32_t gain;
 
+// Books
+static bool returning;     // step back a little when it next plays
+static uint32_t paused_at;
+static bool book_over;     // the loaded book has just reached its end
+static uint32_t sleep_end; // where the sleep timer's chapter ends, or 0 if not worked out yet
+typedef struct {
+    int book; // whose they are, or -1
+    card_chapters_t c;
+} chapters_t;
+static chapters_t playing_chapters = {.book = -1}, shown_chapters = {.book = -1};
+static uint16_t cover[CARD_COVER * CARD_COVER];
+static int cover_book = -1, wanted_cover = -1, wanted_chapters = -1;
+static bool cover_good;
+
+static int loaded_book(void) { return loaded >= BOOK ? loaded - BOOK : -1; }
+static bool from_card(void) { return loaded >= 0; }
+
 static uint32_t now_ms(void) { return platform_ms(); }
 static bool due(uint32_t at) { return (int32_t)(now_ms() - at) >= 0; }
 
@@ -33,11 +58,20 @@ static bool due(uint32_t at) { return (int32_t)(now_ms() - at) >= 0; }
 
 static card_state_t card_state = CARD_NONE;
 static bool looked; // for a card, at least once
-static enum { IDLE, LOADING, CHECKING, OPENING, SAVING_PLACE, SAVING_PLAYER } job;
+static enum { IDLE, LOADING, CHECKING, OPENING, SAVING_PLACE, SAVING_PLAYER, LENDING, READING_CHAPTERS, READING_COVER,
+              COUNTING } job;
+static bool count_wanted;
+static uint32_t count_at;
+static chapters_t *chapters_read; // what the job is filling
+static int book_read;
 static uint32_t load_at, check_at;
 static bool place_changed, player_changed;
 static uint32_t save_place_at, save_player_at;
 static uint32_t handled[REQUESTS];
+static enum { NOT_LENT, LEND_SOON, LENT } lending; // the card, to a computer over USB
+static bool lend_read_only;
+static uint32_t computer_at; // when there last was one
+#define COMPUTER_GONE_MS 3000
 
 static void save_place(uint32_t wait_ms) {
     uint32_t at = now_ms() + wait_ms;
@@ -54,15 +88,33 @@ static uint32_t position_ms(void) { return loaded == NOTHING ? 0 : must_open ? o
 
 static uint32_t length_ms(void) {
     uint32_t ms = must_open || loaded == NOTHING ? 0 : player_duration_ms();
-    return ms || loaded < 0 ? ms : card.episodes[loaded].length_s * 1000;
+    if (ms || !from_card()) return ms;
+    return (loaded_book() >= 0 ? card.books[loaded_book()].length_s : card.episodes[loaded].length_s) * 1000;
+}
+
+static uint64_t loaded_id(void) { return loaded_book() >= 0 ? card.books[loaded_book()].id : card.episodes[loaded].id; }
+
+// A book's chapters, or NULL if they are not in memory
+static const card_chapters_t *chapters_of(int book) {
+    return book < 0 ? NULL : playing_chapters.book == book ? &playing_chapters.c : shown_chapters.book == book ? &shown_chapters.c : NULL;
+}
+
+static int chapter_at(const card_chapters_t *c, uint32_t ms) {
+    int low = 0, high = c->count - 1;
+    while (low < high) {
+        int middle = (low + high + 1) / 2;
+        if (c->list[middle].start_ms <= ms) low = middle;
+        else high = middle - 1;
+    }
+    return low;
 }
 
 // Notes the place in memory. It reaches the card later.
 static void note_place(uint32_t wait_ms) {
-    if (loaded < 0 || card_state != CARD_READY) return;
-    card_episode_t *e = &card.episodes[loaded];
-    e->position_s = position_ms() / 1000;
-    card.current = e->id;
+    if (!from_card() || card_state != CARD_READY) return;
+    if (loaded_book() >= 0) card.books[loaded_book()].position_s = position_ms() / 1000;
+    else card.episodes[loaded].position_s = position_ms() / 1000;
+    card.current = loaded_id();
     save_place(wait_ms);
 }
 
@@ -85,7 +137,8 @@ void app_set_volume(int percent) {
 
 static void set_sleep(void) {
     uint32_t minutes = (uint32_t)ui_setting(SET_SLEEP);
-    sleep_at = minutes ? (now_ms() + minutes * 60000) | 1 : 0;
+    sleep_at = minutes > SLEEP_CHAPTER ? (now_ms() + minutes * 60000) | 1 : 0;
+    sleep_end = 0;
 }
 
 static void load(int which, int show, uint32_t ms) {
@@ -93,6 +146,7 @@ static void load(int which, int show, uint32_t ms) {
     loaded_show = show;
     must_open = true;
     open_ms = ms;
+    book_over = returning = false;
 }
 
 static void load_episode(int index) {
@@ -102,8 +156,15 @@ static void load_episode(int index) {
     load(index, show, e->length_s && e->position_s >= e->length_s ? 0 : e->position_s * 1000);
 }
 
+static void load_book(int index, uint32_t ms) {
+    load(BOOK + index, -1, ms);
+    returning = ms > 0;
+}
+
 static void set_playing(bool on) {
     playing = on;
+    if (!on) paused_at = now_ms();
+    if (on && loaded_book() >= 0) card.books[loaded_book()].finished = book_over = false;
     printf("%s at ", on ? "Playing" : "Paused");
     print_time(position_ms());
     printf("\n");
@@ -111,7 +172,20 @@ static void set_playing(bool on) {
     update_sound();
 }
 
+// On returning to a book, starts a little earlier, but not before the chapter. Without the
+// chapters this waits; card_tick reads them first and then calls it.
+static void step_back(void) {
+    const card_chapters_t *c = chapters_of(loaded_book());
+    if (!returning || !c) return;
+    returning = false;
+    uint32_t at = position_ms(), start = c->list[chapter_at(c, at)].start_ms;
+    uint32_t to = at > start + STEP_BACK_MS ? at - STEP_BACK_MS : start;
+    if (must_open) open_ms = to;
+    else player_seek(to);
+}
+
 void app_play(bool on) {
+    if (on && lending != NOT_LENT) return;
     if (on && !headphones_connected()) {
         printf("No headphones are connected. Type: connect\n");
         return;
@@ -124,6 +198,8 @@ void app_play(bool on) {
     if (on) {
         if (!must_open && player_ended()) player_seek(0);
         set_sleep();
+        if (loaded_book() >= 0 && now_ms() - paused_at >= LONG_PAUSE_MS) returning = true;
+        step_back();
     }
     set_playing(on);
 }
@@ -131,6 +207,8 @@ void app_play(bool on) {
 static void move_to(uint32_t ms) {
     uint32_t length = length_ms();
     if (length && ms > length) ms = length;
+    returning = book_over = false;
+    sleep_end = 0;
     if (must_open) open_ms = ms;
     else player_seek(ms);
     note_place(SAVE_SOON_MS);
@@ -170,6 +248,7 @@ static void next_audio(int16_t *out, int samples) {
     } else {
         memset(out, 0, (size_t)samples * sizeof *out);
     }
+    spectrum_add(out, samples); // before the volume, so that quiet listening still shows
     int32_t scale = headphones_volume_works() && volume ? 32768 : gain;
     for (int i = 0; i < samples; i++) out[i] = (int16_t)(out[i] * scale >> 15);
 }
@@ -204,6 +283,7 @@ static void on_volume(int percent) {
 }
 
 static const char *card_note(void) {
+    if (lending != NOT_LENT) return "In use by the Mac";
     switch (card_state) {
     case CARD_READY: return NULL;
     case CARD_NONE: return looked ? "No card" : "Reading";
@@ -214,6 +294,20 @@ static const char *card_note(void) {
     }
 }
 
+static const char *podcasts_note(void) {
+    if (lending != NOT_LENT || card_state != CARD_READY) return card_note();
+    return card.podcasts_list == LIST_DAMAGED ? "Sync the card again" : card.podcasts_list == LIST_VERSION ? "Player needs updating"
+           : card.episode_count ? NULL : "No podcasts yet";
+}
+
+static const char *books_note(void) {
+    if (lending != NOT_LENT || card_state != CARD_READY) return card_state == CARD_EMPTY ? "No books yet" : card_note();
+    return card.books_list == LIST_DAMAGED ? "Sync the card again" : card.books_list == LIST_VERSION ? "Player needs updating"
+           : card.book_count ? NULL : "No books yet";
+}
+
+static bool starting(void) { return !looked; }
+
 bool app_card_trouble(void) {
     return looked && card_state != CARD_READY && card_state != CARD_EMPTY && card_state != CARD_VERSION;
 }
@@ -222,9 +316,10 @@ void app_print_status(void) {
     headphones_print_status();
     const char *note = card_note();
     if (note) printf("Card: %s\n", note);
-    else printf("Card: %d shows, %d episodes%s\n", card.show_count, card.episode_count,
-                card.cut_short ? " (there are more than fit)" : "");
-    if (loaded >= 0) printf("Loaded: %s\n", card.text + card.episodes[loaded].title);
+    else printf("Card: %d shows, %d episodes%s, %d books\n", card.show_count, card.episode_count,
+                card.cut_short ? " (there are more than fit)" : "", card.book_count);
+    if (loaded_book() >= 0) printf("Loaded: %s\n", card.text + card.books[loaded_book()].title);
+    else if (loaded >= 0) printf("Loaded: %s\n", card.text + card.episodes[loaded].title);
     printf("%s at ", playing ? "Playing" : "Paused");
     print_time(position_ms());
     printf(" of ");
@@ -244,6 +339,14 @@ void app_print_episodes(void) {
         printf("%s\n", card.text + card.shows[s].title);
         for (; i < card.shows[s].first + card.shows[s].count; i++)
             printf("  %d. %s%s\n", i + 1, card.text + card.episodes[i].title, card.episodes[i].finished ? " [finished]" : "");
+    }
+}
+
+void app_print_books(void) {
+    for (int i = 0; i < card.book_count && card_state == CARD_READY; i++) {
+        const card_book_t *b = &card.books[i];
+        printf("%d. %s %s %s, at %" PRIu32 " of %" PRIu32 " s%s\n", i + 1, card.text + b->series, b->number, card.text + b->title,
+               b->position_s, b->length_s, b->finished ? " [finished]" : "");
     }
 }
 
@@ -298,9 +401,14 @@ static size_t read_clip(void *context, uint32_t offset, uint8_t *to, size_t len)
     return len;
 }
 
+static int chapters_job(void) { return card_read_chapters(book_read, &chapters_read->c); }
+static int cover_job(void) { return card_read_cover(book_read, cover); }
+
+static int count_job(void) { return card_count_space(); }
+
 static source_t open_loaded(int which) {
     if (which == CLIP) return (source_t){read_clip, NULL, (uint32_t)(clip_end - clip_start)};
-    return (source_t){card_read, NULL, card_open(which)};
+    return (source_t){card_read, NULL, which >= BOOK ? card_open_book(which - BOOK) : card_open(which)};
 }
 
 static bool write_player_text(void) {
@@ -317,10 +425,14 @@ static bool write_player_text(void) {
 static uint64_t held_id;
 static uint32_t held_ms;
 
+static void forget_book_files(void) {
+    playing_chapters.book = shown_chapters.book = cover_book = wanted_cover = wanted_chapters = -1;
+}
+
 static void card_gone(void) {
     if (card_state == CARD_READY) printf("The card was taken out or stopped working\n");
     if (loaded >= 0) {
-        held_id = card.episodes[loaded].id;
+        held_id = loaded_id();
         held_ms = position_ms();
         if (playing) {
             playing = false;
@@ -330,6 +442,8 @@ static void card_gone(void) {
         must_open = false;
     }
     bool had = card_state != CARD_NONE;
+    lending = NOT_LENT;
+    forget_book_files();
     card_state = CARD_NONE;
     place_changed = player_changed = false;
     load_at = now_ms() + 1000;
@@ -341,6 +455,7 @@ static void card_gone(void) {
 
 static void card_loaded(card_state_t state) {
     card_state = state;
+    forget_book_files();
     looked = true;
     check_at = now_ms() + CHECK_MS;
     load_at = now_ms() + 2000;
@@ -354,15 +469,16 @@ static void card_loaded(card_state_t state) {
         save_player();
     }
     if (state == CARD_READY) {
-        printf("Card: %d shows, %d episodes\n", card.show_count, card.episode_count);
-        for (int i = 0; i < card.episode_count && loaded == NOTHING; i++)
-            if (held_id ? card.episodes[i].id == held_id : card.current && card.episodes[i].id == card.current) {
-                load_episode(i);
-                if (held_id) {
-                    open_ms = held_ms;
-                    note_place(SAVE_SOON_MS);
-                }
-            }
+        printf("Card: %d shows, %d episodes, %d books\n", card.show_count, card.episode_count, card.book_count);
+        uint64_t last = held_id ? held_id : card.current;
+        for (int i = 0; last && i < card.episode_count && loaded == NOTHING; i++)
+            if (card.episodes[i].id == last) load_episode(i);
+        for (int i = 0; last && i < card.book_count && loaded == NOTHING; i++)
+            if (card.books[i].id == last) load_book(i, card.books[i].position_s * 1000);
+        if (held_id && loaded != NOTHING) {
+            open_ms = held_ms;
+            note_place(SAVE_SOON_MS);
+        }
         held_id = 0;
     } else {
         printf("Card: %s\n", card_note());
@@ -370,16 +486,109 @@ static void card_loaded(card_state_t state) {
     ui_library_changed();
 }
 
+static const char *cannot_lend(void) {
+    if (!platform_computer()) return "No computer found";
+    return card_state == CARD_NONE ? "No card" : NULL;
+}
+
+bool app_mac_start(bool read_only) {
+    if (lending != NOT_LENT) return true;
+    if (cannot_lend()) return false;
+    if (playing) app_play(false);
+    app_stay_paused();
+    lend_read_only = read_only;
+    lending = LEND_SOON;
+    computer_at = now_ms();
+    return true;
+}
+
+void app_mac_stop(void) {
+    if (lending == LEND_SOON) lending = NOT_LENT;
+    if (lending == LENT) usb_card_stop();
+}
+
+// Once places and settings are saved, forgets what was on the card and hands it over
+static void lend(void) {
+    usb_card_start(player_spare_space(), lend_read_only);
+    if (!player_job(usb_card_serve)) return;
+    job = LENDING;
+    lending = LENT;
+    loaded = NOTHING;
+    must_open = false;
+    forget_book_files();
+    card_state = CARD_NONE;
+    looked = false;
+    printf("The Mac can use the card now\n");
+    ui_library_changed();
+}
+
+static void card_returned(bool good) {
+    lending = NOT_LENT;
+    load_at = now_ms();
+    printf("The Mac is done with the card, %" PRIu32 " KB written\n", usb_card_written_kb());
+    ui_say(!good ? "Card stopped working" : usb_card_ejected() ? "Synced and ejected" : "Disconnected");
+}
+
+// Starts reading a book's chapters or cover, if any are needed
+static bool book_job(void) {
+    if (card_state != CARD_READY || lending != NOT_LENT) return false;
+    int book = loaded_book();
+    if (book >= 0 && playing_chapters.book != book) {
+        if (shown_chapters.book == book) { // no need to read them again
+            playing_chapters = shown_chapters;
+            shown_chapters.book = -1;
+            if (playing) step_back();
+            return false;
+        }
+        chapters_read = &playing_chapters;
+    } else if (wanted_chapters >= 0 && !chapters_of(wanted_chapters)) {
+        chapters_read = &shown_chapters;
+        book = wanted_chapters;
+    } else if (wanted_cover >= 0 && cover_book != wanted_cover && !must_open) {
+        book_read = wanted_cover;
+        cover_book = -1;
+        if (!player_job(cover_job)) return false;
+        job = READING_COVER;
+        return true;
+    } else {
+        return false;
+    }
+    book_read = book;
+    chapters_read->book = -1;
+    if (!player_job(chapters_job)) return false;
+    job = READING_CHAPTERS;
+    return true;
+}
+
+static bool counted(void) { return card_space.total && card_space.counted == card_space.total; }
+
 static void card_tick(void) {
+    if (lending != NOT_LENT) {
+        if (platform_computer()) computer_at = now_ms();
+        else if (due(computer_at + COMPUTER_GONE_MS)) app_mac_stop();
+    }
     if (player_busy()) return;
     int result = player_job_result();
     switch (job) {
     case LOADING: card_loaded((card_state_t)result); break;
+    case LENDING: card_returned(result); break;
     case CHECKING:
     case SAVING_PLACE:
     case SAVING_PLAYER:
         check_at = now_ms() + CHECK_MS;
         if (!result) card_gone();
+        break;
+    case READING_CHAPTERS:
+        chapters_read->book = book_read;
+        if (playing) step_back();
+        break;
+    case READING_COVER:
+        cover_book = book_read;
+        cover_good = result;
+        break;
+    case COUNTING:
+        count_at = now_ms() + (result ? COUNT_MS : CHECK_MS);
+        if (!result) check_at = now_ms();
         break;
     default: break;
     }
@@ -387,6 +596,8 @@ static void card_tick(void) {
     do_requests();
     if (card_state == CARD_NONE && due(load_at)) {
         if (player_job(load_job)) job = LOADING;
+    } else if (book_job()) {
+        return;
     } else if (must_open && (loaded == CLIP || card_state == CARD_READY)) {
         if (player_open(open_loaded, loaded, open_ms)) {
             must_open = false;
@@ -394,14 +605,18 @@ static void card_tick(void) {
         }
     } else if (card_state == CARD_NONE) {
         return;
-    } else if (place_changed && card_state == CARD_READY && due(save_place_at)) {
+    } else if (place_changed && card_state == CARD_READY && (due(save_place_at) || lending != NOT_LENT)) {
         place_changed = false;
         if (player_job(place_job)) job = SAVING_PLACE;
-    } else if (player_changed && card_state != CARD_UNREADABLE && card_state != CARD_EMPTY && due(save_player_at)) {
+    } else if (player_changed && card_state != CARD_UNREADABLE && card_state != CARD_EMPTY && (due(save_player_at) || lending != NOT_LENT)) {
         player_changed = false;
         if (write_player_text() && player_job(player_text_job)) job = SAVING_PLAYER;
+    } else if (lending == LEND_SOON) {
+        lend();
     } else if (due(check_at)) {
         if (player_job(check_job)) job = CHECKING;
+    } else if (count_wanted && !counted() && due(count_at)) {
+        if (player_job(count_job)) job = COUNTING;
     }
 }
 
@@ -412,7 +627,9 @@ static void at_the_end(void) {
         return;
     }
     int next = NOTHING;
-    if (loaded >= 0) {
+    if (loaded_book() >= 0) {
+        card.books[loaded_book()].finished = book_over = true;
+    } else if (loaded >= 0) {
         const card_show_t *show = &card.shows[loaded_show];
         card.episodes[loaded].finished = true;
         for (int i = loaded + 1; i < show->first + show->count && next == NOTHING; i++)
@@ -420,7 +637,7 @@ static void at_the_end(void) {
     }
     player_seek(0);
     note_place(0);
-    if (ui_setting(SET_AUTOPLAY) && next != NOTHING) {
+    if (ui_setting(SET_AUTOPLAY) && ui_setting(SET_SLEEP) != SLEEP_CHAPTER && next != NOTHING) {
         load_episode(next);
         set_playing(true);
     } else {
@@ -457,6 +674,17 @@ void app_tick(void) {
     } else if (playing && player_ended()) {
         at_the_end();
     } else if (playing) {
+        const card_chapters_t *c = chapters_of(loaded_book());
+        if (c && ui_setting(SET_SLEEP) == SLEEP_CHAPTER) {
+            int chapter = chapter_at(c, position_ms());
+            if (!sleep_end) sleep_end = chapter + 1 < c->count ? c->list[chapter + 1].start_ms : UINT32_MAX;
+            if (position_ms() >= sleep_end) {
+                printf("End of the chapter\n");
+                player_seek(sleep_end);
+                app_play(false);
+                return;
+            }
+        }
         note_place(SAVE_PLAYING_MS);
     }
 }
@@ -471,8 +699,19 @@ void app_open(int number) {
     app_play(true);
 }
 
+void app_open_book(int number) {
+    if (number < 1 || card_state != CARD_READY || number > card.book_count) {
+        printf("There is no book %d. Type: books\n", number);
+        return;
+    }
+    if (playing) app_play(false);
+    load_book(number - 1, card.books[number - 1].position_s * 1000);
+    app_play(true);
+}
+
 void app_play_clip(void) {
     if (playing) app_play(false);
+    if (lending != NOT_LENT) return; // its memory is in use
     load(CLIP, 0, 0);
     app_play(true);
 }
@@ -511,9 +750,10 @@ static ui_episode_t episode(int show, int i) {
 }
 
 static ui_playing_t now_playing(void) {
-    bool from_card = loaded >= 0;
-    return (ui_playing_t){loaded != NOTHING, from_card ? loaded_show : -1,
-                          from_card ? loaded - card.shows[loaded_show].first : 0, playing, position_ms(), length_ms(), volume};
+    bool podcast = from_card() && loaded_book() < 0;
+    return (ui_playing_t){loaded != NOTHING, podcast ? loaded_show : -1,
+                          podcast ? loaded - card.shows[loaded_show].first : 0, playing, position_ms(), length_ms(), volume,
+                          loaded_book(), book_over};
 }
 
 static const char *play_or_pause(bool on) {
@@ -534,6 +774,73 @@ static const char *play_episode(int show, int i) {
         load_episode(index);
     }
     return playing ? NULL : play_or_pause(true);
+}
+
+static int book_count(void) { return card_state == CARD_READY ? card.book_count : 0; }
+
+static ui_book_t book(int i) {
+    if (i < 0 || i >= book_count()) return (ui_book_t){"", "", "", "", 0, 0, false};
+    const card_book_t *b = &card.books[i];
+    return (ui_book_t){card.text + b->title, b->author ? card.text + b->author : "", b->series ? card.text + b->series : "",
+                       b->number, b->length_s, b->position_s, b->finished};
+}
+
+static const char *play_book(int i, int chapter) {
+    if (i < 0 || i >= book_count()) return NULL;
+    const card_chapters_t *c = chapters_of(i);
+    uint32_t to = c && chapter >= 0 && chapter < c->count ? c->list[chapter].start_ms : 0;
+    if (loaded_book() != i) {
+        if (playing) app_play(false);
+        load_book(i, chapter < 0 ? card.books[i].position_s * 1000 : to);
+        if (chapter >= 0) returning = false;
+    } else if (chapter >= 0) {
+        move_to(to);
+    }
+    return playing ? NULL : play_or_pause(true);
+}
+
+static int chapter_count(int i) {
+    const card_chapters_t *c = chapters_of(i);
+    if (!c) wanted_chapters = i;
+    return c ? c->count : 0;
+}
+
+static ui_chapter_t chapter(int i, int number) {
+    const card_chapters_t *c = chapters_of(i);
+    if (!c || number < 0 || number >= c->count) return (ui_chapter_t){"", 0, 0};
+    uint32_t start = c->list[number].start_ms, end = i < book_count() ? card.books[i].length_s * 1000 : start;
+    if (number + 1 < c->count) end = c->list[number + 1].start_ms;
+    return (ui_chapter_t){c->list[number].title, start, end > start ? end - start : 0};
+}
+
+static int chapter_now(int i) { // the one the place in a book is in
+    const card_chapters_t *c = chapters_of(i);
+    return !c ? 0 : chapter_at(c, i == loaded_book() ? position_ms() : card.books[i].position_s * 1000);
+}
+
+static void step_chapter(int step) {
+    const card_chapters_t *c = chapters_of(loaded_book());
+    if (!c) return;
+    int now = chapter_at(c, position_ms());
+    if (step < 0 && position_ms() - c->list[now].start_ms > INTO_CHAPTER_MS) step = 0;
+    now += step;
+    if (now < c->count) move_to(c->list[now < 0 ? 0 : now].start_ms);
+}
+
+static const uint16_t *book_cover(int i) {
+    if (i >= 0) wanted_cover = i;
+    return i >= 0 && cover_book == i && cover_good ? cover : NULL;
+}
+
+static ui_info_t info(void) {
+    count_wanted = true;
+    bool here = lending == NOT_LENT && card_state != CARD_NONE && card_state != CARD_UNREADABLE;
+    uint64_t cluster = card_space.cluster_bytes;
+    return (ui_info_t){here ? NULL : card_note(), (uint32_t)(card_space.total * cluster / 1000000),
+                       (uint32_t)(card_space.free * cluster / 1000000),
+                       here && card_space.total ? (int)((uint64_t)card_space.counted * 100 / card_space.total) : 0,
+                       card_state == CARD_READY ? card.episode_count : 0, book_count(), platform_memory(), player_stats().gaps,
+                       now_ms() / 1000, platform_built};
 }
 
 static const char *toggle(void) { return play_or_pause(!playing); }
@@ -572,8 +879,21 @@ static void setting_changed(ui_setting_t setting) {
     save_player();
 }
 
+static void sound_bars(bars_t *bars) { spectrum_update(bars, playing && !must_open, now_ms()); }
+
+static const char *mac_start(void) {
+    const char *trouble = cannot_lend();
+    if (!trouble) app_mac_start(false);
+    return trouble;
+}
+
+static ui_mac_t mac(void) {
+    return (ui_mac_t){lending != NOT_LENT, lending == LENT && usb_card_used(), lending == LENT ? usb_card_written_kb() : 0};
+}
+
 const ui_host_t app_screens = {
-    card_note, show_count, show_title, episode_count, episode, now_playing, play_episode, toggle, app_skip, app_set_volume,
+    podcasts_note, show_count, show_title, episode_count, episode, now_playing, play_episode, toggle, app_skip, app_set_volume,
     earbuds_state, headphones_paired_count, headphones_paired_name, headphones_paired_connected, connect, disconnect, forget,
     headphones_find, stop_search, headphones_found_count, headphones_found_name, headphones_found_signal, pair,
-    test_sound, setting_changed};
+    test_sound, setting_changed, sound_bars, starting, mac_start, mac, app_mac_stop,
+    books_note, book_count, book, play_book, chapter_count, chapter, chapter_now, step_chapter, book_cover, info};

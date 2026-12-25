@@ -19,6 +19,8 @@ bool player_busy(void);
 int player_job_result(void); // once not busy
 
 int player_read(int16_t *out, int samples); // fills out with sound or silence; returns real samples
+// The memory for decoded sound, for something else to use while nothing is loaded
+uint8_t *player_spare_space(void); // 32 KB
 void player_seek(uint32_t ms);
 bool player_ended(void);
 bool player_failed(void); // what was opened is unplayable or stopped being readable

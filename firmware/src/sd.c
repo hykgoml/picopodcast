@@ -120,21 +120,21 @@ bool sd_start(void) {
 
 bool sd_ready(void) { return ready; }
 
-static bool receive(uint8_t *to) {
+static bool receive(uint8_t *to, uint32_t size) {
     uint32_t began = sd_port_ms();
     uint8_t token;
     while ((token = swap(0xFF)) == 0xFF)
         if (sd_port_ms() - began > READ_MS) return false;
     if (token != 0xFE) return false;
-    sd_port_transfer(NULL, to, SECTOR);
+    sd_port_transfer(NULL, to, size);
     uint16_t crc = (uint16_t)(swap(0xFF) << 8);
     crc |= swap(0xFF);
-    return crc == crc16(to, SECTOR);
+    return crc == crc16(to, (int)size);
 }
 
 static bool read_once(uint32_t sector, uint8_t *to, uint32_t count) {
     bool good = command(count > 1 ? 18 : 17, by_sector ? sector : sector * SECTOR) == 0;
-    for (uint32_t i = 0; good && i < count; i++) good = receive(to + i * SECTOR);
+    for (uint32_t i = 0; good && i < count; i++) good = receive(to + i * SECTOR, SECTOR);
     if (count > 1) {
         command(12, 0);
         good = wait_idle(READ_MS) && good;
@@ -143,17 +143,27 @@ static bool read_once(uint32_t sector, uint8_t *to, uint32_t count) {
     return good;
 }
 
-static bool write_once(uint32_t sector, const uint8_t *from) {
+static bool send(uint8_t token, const uint8_t *from) {
+    uint16_t crc = crc16(from, SECTOR);
+    swap(0xFF);
+    swap(token);
+    sd_port_transfer(from, NULL, SECTOR);
+    swap((uint8_t)(crc >> 8));
+    swap((uint8_t)crc);
+    bool good = (swap(0xFF) & 0x1F) == 5;
+    return wait_idle(WRITE_MS) && good;
+}
+
+static bool write_once(uint32_t sector, const uint8_t *from, uint32_t count) {
     bool good = false;
-    if (command(24, by_sector ? sector : sector * SECTOR) == 0) {
-        uint16_t crc = crc16(from, SECTOR);
-        swap(0xFF);
-        swap(0xFE);
-        sd_port_transfer(from, NULL, SECTOR);
-        swap((uint8_t)(crc >> 8));
-        swap((uint8_t)crc);
-        good = (swap(0xFF) & 0x1F) == 5;
-        good = wait_idle(WRITE_MS) && good;
+    if (command(count > 1 ? 25 : 24, by_sector ? sector : sector * SECTOR) == 0) {
+        good = true;
+        for (uint32_t i = 0; good && i < count; i++) good = send(count > 1 ? 0xFC : 0xFE, from + i * SECTOR);
+        if (count > 1) { // say that was the last, or give up after a mistake
+            if (good) swap(0xFD), swap(0xFF);
+            else command(12, 0);
+            good = wait_idle(WRITE_MS) && good;
+        }
         if (good) { // whether it was really stored
             good = command(13, 0) == 0;
             good = swap(0xFF) == 0 && good;
@@ -172,22 +182,38 @@ bool sd_check(void) {
 }
 
 bool sd_read(uint32_t sector, uint8_t *to, uint32_t count) {
-    for (int i = 0; ready && i < TRIES; i++)
-        if (read_once(sector, to, count)) return true;
-    ready = false;
-    return false;
+    if (ready && count > 1 && read_once(sector, to, count)) return true;
+    for (uint32_t at = 0; at < count; at++) { // one by one, so that a mistake spoils little
+        bool good = false;
+        for (int i = 0; ready && !good && i < TRIES; i++) good = read_once(sector + at, to + at * SECTOR, 1);
+        if (!good) ready = false;
+    }
+    return ready;
 }
 
 bool sd_write(uint32_t sector, const uint8_t *from, uint32_t count) {
+    if (ready && count > 1 && write_once(sector, from, count)) return true;
     for (uint32_t at = 0; at < count; at++) {
         bool good = false;
-        for (int i = 0; ready && !good && i < TRIES; i++) good = write_once(sector + at, from + at * SECTOR);
-        if (!good) {
-            ready = false;
-            return false;
-        }
+        for (int i = 0; ready && !good && i < TRIES; i++) good = write_once(sector + at, from + at * SECTOR, 1);
+        if (!good) ready = false;
     }
     return ready;
+}
+
+uint32_t sd_sectors(void) {
+    uint8_t d[16]; // its description
+    bool good = false;
+    for (int i = 0; ready && !good && i < TRIES; i++) {
+        good = command(9, 0) == 0 && receive(d, sizeof d);
+        release();
+    }
+    if (!good) return 0;
+    if (d[0] >> 6 == 1) return (((uint32_t)(d[7] & 0x3F) << 16 | (uint32_t)d[8] << 8 | d[9]) + 1) * 1024;
+    if (d[0] >> 6 != 0) return 0;
+    uint32_t size = (uint32_t)(d[6] & 3) << 10 | (uint32_t)d[7] << 2 | d[8] >> 6;
+    int shift = ((d[9] & 3) << 1 | d[10] >> 7) + 2 + (d[5] & 15) - 9;
+    return (size + 1) << shift;
 }
 
 bool sd_flush(void) {

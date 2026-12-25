@@ -18,14 +18,18 @@ file(WRITE ${CMAKE_BINARY_DIR}/clip.S
 set_source_files_properties(${CMAKE_BINARY_DIR}/clip.S PROPERTIES OBJECT_DEPENDS ${CLIP})
 
 add_executable(player
-    src/main.c src/app.c src/headphones.c src/player.c src/decoder.c src/known.c
-    src/ui.c src/gfx.c src/font_data.c src/display.c src/light.c src/platform.c
-    src/card.c src/json.c src/disk.c src/sd.c src/sd_port.c third_party/fatfs/ff.c third_party/fatfs/ffunicode.c ${CMAKE_BINARY_DIR}/clip.S)
+    src/main.c src/built.c src/app.c src/headphones.c src/player.c src/decoder.c src/known.c
+    src/ui.c src/gfx.c src/font_data.c src/logo.c src/logo_data.c src/display.c src/light.c src/spectrum.c src/platform.c
+    src/card.c src/json.c src/disk.c src/usb_card.c src/usb_drive.c src/sd.c src/sd_port.c third_party/fatfs/ff.c third_party/fatfs/ffunicode.c ${CMAKE_BINARY_DIR}/clip.S)
+file(GLOB BUILT_FROM CONFIGURE_DEPENDS src/*.c src/*.h third_party/*.h third_party/fatfs/*)
+list(REMOVE_ITEM BUILT_FROM ${CMAKE_CURRENT_LIST_DIR}/src/built.c)
+set_source_files_properties(src/built.c PROPERTIES OBJECT_DEPENDS "${BUILT_FROM}")
 target_include_directories(player PRIVATE src)
 target_include_directories(player SYSTEM PRIVATE third_party third_party/fatfs)
 target_compile_options(player PRIVATE -Wall -Wextra)
 target_compile_definitions(player PRIVATE
     CYW43_LWIP=0 # Bluetooth only, no Wi-Fi networking
+    PICO_STDIO_USB_USE_DEFAULT_DESCRIPTORS=0 # they are in usb_drive.c
     PICO_STDIO_USB_STDOUT_TIMEOUT_US=10000) # never hold up the audio for a slow terminal
 target_link_libraries(player PRIVATE
     pico_stdlib pico_multicore pico_flash hardware_spi hardware_dma hardware_pwm

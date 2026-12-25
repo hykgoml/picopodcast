@@ -22,6 +22,7 @@ static int busy;
 static int receiving = -1; // bytes of a block received, or -1; -2 waiting for its start
 static uint8_t block[514];
 static uint32_t write_sector;
+static bool writing_many;
 
 void fake_open(const char *path) {
     if (image) fclose(image);
@@ -33,7 +34,7 @@ void fake_open(const char *path) {
 }
 
 void fake_power(void) {
-    selected = checked = app_command = streaming = acmd41_seen = false;
+    selected = checked = app_command = streaming = acmd41_seen = writing_many = false;
     idle = true;
     framed = answer_size = answer_at = busy = 0;
     receiving = -1;
@@ -91,7 +92,8 @@ static void run(void) {
     app_command = false;
     answer_size = answer_at = 0;
     if (code == 12) {
-        streaming = false;
+        streaming = writing_many = false;
+        receiving = -1;
         say(0x7F); // the leftover byte; not an answer
         say(0xFF);
         say(0);
@@ -125,13 +127,27 @@ static void run(void) {
         break;
     case 58: say(status); say(fake.old ? 0x80 : 0xC0); say(0xFF); say(0x80); say(0); break;
     case 16: say(argument == 512 ? status : 0x40); break;
+    case 9: { // a description with its size
+        uint8_t d[16] = {fake.old ? 0 : 0x40, 0, 0, 0, 0, 9};
+        assert(sectors % 1024 == 0);
+        uint32_t size = sectors / (fake.old ? 512 : 1024) - 1;
+        if (fake.old) d[6] = size >> 10 & 3, d[7] = (uint8_t)(size >> 2), d[8] = (uint8_t)(size << 6), d[9] = 3, d[10] = 0x80;
+        else d[7] = size >> 16 & 0x3F, d[8] = (uint8_t)(size >> 8), d[9] = (uint8_t)size;
+        uint16_t crc = crc16(d, 16);
+        say(0); say(0xFF); say(0xFE);
+        for (int i = 0; i < 16; i++) say(d[i]);
+        say((uint8_t)(crc >> 8)); say((uint8_t)crc);
+        break;
+    }
     case 13: say(status); say(0); break;
     case 17: say(idle ? 5 : 0); if (!idle) say_sector(sector); break;
     case 18: say(idle ? 5 : 0); if (!idle) { streaming = true; stream_sector = sector; } break;
     case 24:
+    case 25:
         if (idle || sector >= sectors) { say(0x40); break; }
         say(0);
         write_sector = sector;
+        writing_many = code == 25;
         receiving = -2;
         break;
     default: say(status | 4);
@@ -154,12 +170,13 @@ static uint8_t clocked(uint8_t in) {
         return 0;
     }
     if (receiving == -2) {
-        if (in == 0xFE) receiving = 0;
-        if (in == 0xFE || in == 0xFF) return out;
+        if (in == (writing_many ? 0xFC : 0xFE)) receiving = 0;
+        if (writing_many && in == 0xFD) receiving = -1, writing_many = false, busy = 21; // one byte before it shows
+        if (receiving != -2 || in == 0xFF) return out;
     } else if (receiving >= 0) {
         block[receiving++] = in;
         if (receiving == 514) {
-            receiving = -1;
+            receiving = writing_many ? -2 : -1;
             answer_size = answer_at = 0;
             bool good = crc16(block, 512) == (block[512] << 8 | block[513]);
             if (fake.mistakes && rand() % fake.mistakes == 0) good = false;
@@ -171,7 +188,8 @@ static uint8_t clocked(uint8_t in) {
             }
             if (good) {
                 if (fake.cut_after > 0) fake.cut_after--;
-                fseek(image, (long)write_sector * 512, SEEK_SET);
+                assert(write_sector < sectors);
+                fseek(image, (long)write_sector++ * 512, SEEK_SET);
                 fwrite(block, 1, 512, image);
                 fflush(image);
                 fake.writes++;
