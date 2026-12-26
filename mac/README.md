@@ -27,8 +27,7 @@ then `s` to sync. Keys `1` to `4` switch tabs.
   or a whole series on the left. `e` corrects the details, `f` marks a book finished or
   not started, and `u` removes it from the list.
   Ticked books are converted in the background while the app is open, about 15 seconds
-  for each hour of sound, and `s` copies the ones that are ready. The player cannot play
-  books yet.
+  for each hour of sound, and `s` copies the ones that are ready.
 - **On player:** what is on the card and what the next sync will change.
 - **Player settings:** left and right change a setting, Enter runs a reset or pairs
   headphones, and `w` sends changes to the player without syncing podcasts.

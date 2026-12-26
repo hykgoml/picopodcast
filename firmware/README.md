@@ -4,8 +4,7 @@ For the Raspberry Pi Pico 2 W with a Pimoroni Pico Display Pack 2.0. It pairs wi
 Bluetooth headphones and plays the podcasts the Mac app put on its card, using the screen
 and buttons or by typing over USB.
 
-The display and reading the card work on real hardware; saving to the card has not been tried
-there yet. To put podcasts on the card, use podsync with the player's USB cable or with a card reader.
+The [main page](../README.md) explains how to set it up and use it. This one has the details.
 
 ## The card
 
@@ -103,8 +102,10 @@ At start-up the logo slides in, with its reels turning, until the card has been 
 least 2.5 seconds. It comes back after a minute without a button press (Logo after, in
 Settings), and the screen goes dark after 20 minutes. Any of the four screen buttons brings
 the screen back and does nothing else. Playing counts as use, so both times start when it
-stops; a screen that is already dark stays dark if the earbuds start it. The picture is `assets/logo.svg`; after changing
-it, run `uv run tools/make_logo.py`.
+stops; a screen that is already dark stays dark if the earbuds start it.
+
+The picture is `assets/logo.svg`. After changing it, run `uv run tools/make_logo.py`, then
+`uv run tools/make_logo_gif.py` for the moving picture on the main page.
 
 ## Sound bars
 
@@ -137,6 +138,9 @@ big clock. Earbuds play sound a little after it is sent, so the bars wait 200 ms
 | `decoder.c` | MP3 decoding and skipping, using minimp3 |
 | `card.c` | The library, saved places and settings on the card |
 | `json.c` | Reads JSON a piece at a time |
+| `logo.c` | The moving logo |
+| `usb_card.c`, `usb_drive.c` | Lending the card to the Mac |
 | `sd.c`, `sd_port.c`, `disk.c` | The SD card itself, its wiring, and the link to the FAT library |
-| `platform.c` | The clock, and small records in the Pico's own flash |
+| `built.c` | When this firmware was built |
+| `platform.c` | The clock, free memory, and small records in the Pico's own flash |
 | `known.c` | The list of paired headphones |
