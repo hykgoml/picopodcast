@@ -22,18 +22,34 @@ It comes in two parts:
 
 ## What you need
 
-| Part | Notes |
-|---|---|
-| Raspberry Pi Pico 2 W | The 2 W, for Bluetooth |
-| Pimoroni Pico Display Pack 2.0 | The screen, four buttons and status light |
-| microSD card reader, SPI, 3.3 V | |
-| microSD card, formatted as FAT32 | 32 GB holds about 1,100 hours |
-| Bluetooth earbuds or headphones | |
-| 2 push buttons | Optional, for volume |
-| A Mac | For podsync, and to build the firmware |
+<p align="center"><img src="docs/images/photo-player.jpg" width="380" alt="The player on its workbench: a Pico 2 W and the display plugged into an expander board"></p>
 
-The display covers the Pico's pins, so you also need a way to reach them, such as a GPIO
-expander or stacking headers.
+The player as it is now, on an expander board. A case comes later. (This photo is from before Books was added.)
+
+| Part | How many | Price | Notes |
+|---|---|---|---|
+| Raspberry Pi Pico 2 W, with header pins | 1 | | Must be the 2 W, for its speed, memory and Bluetooth |
+| [Pimoroni Pico Display Pack 2.0](https://shop.pimoroni.com/products/pico-display-pack-2-0) | 1 | $21 | 320 x 240 screen, four buttons and the status light |
+| Pico-Quad-Expander board | 1 | | The Pico and display plug into it, leaving pins free for the rest |
+| microSD card reader, SPI, 3.3 V | 1 | | Pins marked 3v3, CS, MOSI, CLK, MISO and GND |
+| microSD card, FAT32 | 1 | | 32 GB holds about 1,000 hours |
+| Small push buttons | 2 | | Optional, for volume |
+| Jumper wires | 6, and 4 for the buttons | | |
+| Micro-USB cable | 1 | | One that carries data, not only power |
+| Bluetooth earbuds or headphones | 1 | | Tested with EarFun Free 2S |
+
+You also need a Mac, for podsync and to build the firmware, and a soldering iron if the Pico or
+card reader comes without its pins attached.
+
+**For a battery version later.** These are the parts being considered. The firmware does not
+support them yet.
+
+| Part | Price | Notes |
+|---|---|---|
+| Pimoroni Pico LiPo 2 XL W | $23 | Replaces the Pico 2 W. Has USB-C, battery charging, and 8 MB more memory |
+| Pimoroni LiPo SHIM for Pico | $9 | Or this, to add a battery to the Pico 2 W |
+
+Prices are Pimoroni's in December 2026, before shipping.
 
 ## Set it up
 
@@ -44,14 +60,21 @@ Do this with the USB cable unplugged.
 | Card reader | Pico |
 |---|---|
 | CS | GP9 (physical pin 12) |
-| SCK | GP10 (physical pin 14) |
+| CLK (or SCK) | GP10 (physical pin 14) |
 | MOSI | GP11 (physical pin 15) |
 | MISO | GP28 (physical pin 34) |
 | 3V3 | 3V3(OUT) (physical pin 36) |
 | GND | GND (physical pin 38) |
 
+<p>
+<img src="docs/images/photo-reader.jpg" width="49%" alt="The back of the card reader with six jumper wires on its marked pins">
+<img src="docs/images/photo-wiring.jpg" width="49%" alt="The other ends of the wires on the expander, either side of the Pico">
+</p>
+
 For volume buttons, connect one between GP1 (pin 2, louder) and ground, and the other between
 GP4 (pin 6, quieter) and ground. They need no resistors.
+
+<p><img src="docs/images/photo-button.jpg" width="49%" alt="A small push button with a jumper wire soldered to each leg"></p>
 
 ### 2. Get the code and tools
 
