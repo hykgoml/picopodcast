@@ -15,7 +15,7 @@
 #define CARD_CHAPTERS 300 // in one book; any more play as part of the last
 #define CARD_COVER 136     // pixels each way
 #define CARD_TEXT 65536    // shared by everything
-#define CARD_SETTINGS 9 // in the order of ui_setting_t
+#define CARD_SETTINGS 10 // in the order of ui_setting_t
 
 typedef enum {
     CARD_NONE,        // no card, or it stopped answering

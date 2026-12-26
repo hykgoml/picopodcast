@@ -41,6 +41,8 @@ SETTINGS = (
             names=("Off", "End of chapter", "15 min", "30 min", "45 min", "60 min", "90 min")),
     Setting("status_light", "Status light", (0, 1, 2), 1, names=("Off", "Low", "High")),
     Setting("sound_bars", "Sound bars while playing", (0, 1), 1, names=("Off", "On")),
+    Setting("screen_while_playing", "Screen while playing", (0, 1, 2), 0,
+            names=("Stays on", "Dims after 30 s", "Turns off after 30 s")),
 )
 BY_KEY = {setting.key: setting for setting in SETTINGS}
 

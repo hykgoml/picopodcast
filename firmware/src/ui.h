@@ -43,6 +43,7 @@ typedef enum {
     SET_SKIP_BACK, SET_SKIP_FORWARD, SET_MAX_VOLUME, SET_BRIGHTNESS, SET_SCREEN_OFF, SET_AUTOPLAY, SET_SLEEP,
     SET_LIGHT, // 0 off, 1 low, 2 high
     SET_BARS,
+    SET_SCREEN_PLAYING, // the screen while something plays: 0 stays on, 1 dims, 2 turns off
     SETTINGS
 } ui_setting_t;
 

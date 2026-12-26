@@ -153,6 +153,7 @@ end, it offers the next one in the series.
 minutes. The first press of any of the four buttons only brings the screen back.
 
 **Settings** has skip lengths, volume limit, brightness, sleep timer, status light and sound bars.
+**Playing screen** can dim the screen, or turn it off, 30 seconds into playing, to save power.
 **Player info**, its last line, shows free space and how the player is doing.
 
 ## Use podsync

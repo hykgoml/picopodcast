@@ -82,7 +82,7 @@ def fill(root: Path, clip: Path, shows=SHOWS) -> None:
     card.write_library(shows)
     card.write_settings({"settings": {"skip_back_s": 30, "skip_forward_s": 45, "max_volume": 70, "brightness": 50,
                                       "screen_timeout_s": 0, "autoplay": False, "sleep_timer_min": 15,
-                                      "status_light": 0, "sound_bars": 0},
+                                      "status_light": 0, "sound_bars": 0, "screen_while_playing": 2},
                          "requests": {"pair_headphones": 1, "forget_headphones": 0, "clear_progress": 0}})
     for show in shows:
         for e in show["episodes"]:
@@ -137,7 +137,7 @@ def test_reads_what_the_mac_wrote() -> None:
         assert f"episode {IDS[0]} 2026-12-11 54 0 0 The \"Flight\" Before\n" in out
         assert f"episode {IDS[1]} 0-0-0 0 0 0 Undated\n" in out
         assert f" {'x' * 120}\n" in out
-        assert "requests 1 0 0\nmac 30 45 70 50 0 0 15 0 0\nseen -1" in out
+        assert "requests 1 0 0\nmac 30 45 70 50 0 0 15 0 0 2\nseen -1" in out
         assert "writes 0" in out  # only looking changes nothing
 
 
@@ -154,7 +154,7 @@ def test_mac_reads_what_the_player_wrote() -> None:
     image = copy(base, "saved.img")
     out = player(image, "load", "at", 0, 25, 0, "at", 2, 0, 1, "save", "player", "save", "insert", "load", "show")
     assert f"current {IDS[2]}" in out and f"{IDS[0]} 2026-12-11 54 25 0" in out and f"{IDS[2]} 2026-12-11 54 0 1" in out
-    assert "seen 30 45 70 50 0 0 15 0 0\nown 10 45 60 50 0 0 15 2 1" in out and "volume 65" in out, out
+    assert "seen 30 45 70 50 0 0 15 0 0 2\nown 10 45 60 50 0 0 15 2 1 1" in out and "volume 65" in out, out
     check_disk(image)
     with mounted(image) as root:
         card = Card(root)
@@ -429,7 +429,7 @@ LIST = [{"id": "a" * 16, "title": "One", "episodes": [episode(IDS[0], "First", "
                                                       episode(IDS[2], "Third", "One/c.mp3")]},
         {"id": "b" * 16, "title": "Two", "episodes": [episode(IDS[3], "Other", "Two/d.mp3")]}]
 EASY = {"skip_back_s": 15, "skip_forward_s": 30, "max_volume": 80, "brightness": 75, "screen_timeout_s": 120,
-        "autoplay": True, "sleep_timer_min": 0, "status_light": 1, "sound_bars": 1}
+        "autoplay": True, "sleep_timer_min": 0, "status_light": 1, "sound_bars": 1, "screen_while_playing": 0}
 
 
 def easy(name: str, requests=(0, 0, 0), **settings) -> Path:

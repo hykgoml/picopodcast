@@ -22,6 +22,8 @@
 #define BARS_MS 40
 #define SPLASH_MS 2500      // at least this long,
 #define SPLASH_MOST_MS 6000 // and longer if the card is slow
+#define SAVE_POWER_MS 30000 // after the last button press, if the screen is to dim or go dark while playing
+#define DIM_PERCENT 10
 #define DARK_MS (20 * 60000) // without a button press; before that the logo is shown
 
 typedef enum { HOME, SHOWS, EPISODES, PLAYING, EARBUDS, DEVICE, FORGET, PAIRING, OPTIONS, MAC, INFO,
@@ -33,6 +35,8 @@ static int selected[SCREENS], first[SCREENS];
 static int show, device; // device -1 means all
 static int shelf, book;  // the series, and the book, being looked at
 static screen_t playing_from;
+static uint32_t last_key; // unlike last_press, playing does not count
+static bool dimmed;
 static uint32_t now, last_press, selected_at, volume_until, message_until;
 static char message[27];
 static uint32_t stop_until; // pressing B again before then takes the card back from the Mac
@@ -62,8 +66,9 @@ static const struct {
     [SET_SLEEP] = {"Sleep timer", "m", "Off", {0, SLEEP_CHAPTER, 15, 30, 45, 60, 90}, 7},
     [SET_LIGHT] = {"Status light", NULL, "Off", {0, 1, 2}, 3},
     [SET_BARS] = {"Sound bars", NULL, "Off", {0, 1}, 2},
+    [SET_SCREEN_PLAYING] = {"Playing screen", NULL, "On", {0, 1, 2}, 3},
 };
-static int values[SETTINGS] = {15, 30, 80, 75, 60, 1, 0, 1, 1};
+static int values[SETTINGS] = {15, 30, 80, 75, 60, 1, 0, 1, 1, 0};
 
 int ui_setting(ui_setting_t setting) { return values[setting]; }
 
@@ -90,6 +95,7 @@ static void setting_text(ui_setting_t setting, char *to, size_t size) {
     if (value == 0 && settings[setting].zero) snprintf(to, size, "%s", settings[setting].zero);
     else if (setting == SET_SLEEP && value == SLEEP_CHAPTER) snprintf(to, size, "Chapter");
     else if (setting == SET_LIGHT) snprintf(to, size, "%s", value == 1 ? "Low" : "High");
+    else if (setting == SET_SCREEN_PLAYING) snprintf(to, size, "%s", value == 1 ? "Dim" : "Off");
     else if (!settings[setting].unit) snprintf(to, size, "On");
     else snprintf(to, size, "%d%s", value, settings[setting].unit);
 }
@@ -828,7 +834,7 @@ void ui_key(ui_key_t key, bool down, uint32_t at) {
     now = at;
     if (keys[key].down == down) return;
     keys[key].down = down;
-    last_press = now;
+    last_press = last_key = now;
     dirty = true;
     if (key >= KEY_LOUDER) { // these work on every screen, and leave a dark screen dark
         if (down) {
@@ -1003,7 +1009,21 @@ void ui_pair(void) {
 
 bool ui_awake(void) { return awake; }
 
-int ui_brightness(void) { return awake ? values[SET_BRIGHTNESS] : 0; }
+int ui_brightness(void) {
+    int full = values[SET_BRIGHTNESS];
+    return !awake ? 0 : !dimmed ? full : full > DIM_PERCENT ? DIM_PERCENT : DIM_PERCENT / 2;
+}
+
+// While something plays, the screen can dim or go dark to make a battery last
+static void save_power(void) {
+    static bool was_playing;
+    bool plays = host->playing().playing;
+    if (plays && !was_playing) last_key = now;
+    was_playing = plays;
+    bool idle = plays && awake && !splash && now - last_key >= SAVE_POWER_MS;
+    dimmed = idle && values[SET_SCREEN_PLAYING] == 1;
+    if (idle && values[SET_SCREEN_PLAYING] == 2) awake = false;
+}
 
 // Whether the logo is showing. Sets drawn if the picture changed.
 static bool show_logo(bool *drawn) {
@@ -1035,6 +1055,7 @@ bool ui_update(uint32_t at) {
         if (resting) dirty = true;
         resting = false;
     }
+    save_power();
     int off = values[SET_SCREEN_OFF];
     if (awake && !splash && !resting && off && now - last_press > (uint32_t)off * 1000) {
         resting = dirty = true;

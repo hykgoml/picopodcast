@@ -311,6 +311,49 @@ def test_screen_sleeps_and_first_press_only_wakes() -> None:
     assert p.awake and same(before, p.image())
 
 
+SCREEN_PLAYING = 9  # in ui_setting_t
+
+
+def test_screen_while_playing() -> None:
+    p = Player()
+    bright = p.lib.ui_brightness
+    p.press("YAAA")
+    p.lib.fake_position(0, 6100000)
+    p.wait(40000)
+    assert bright() == 75  # stays on unless told otherwise
+    p.lib.ui_load_setting(SCREEN_PLAYING, 1)
+    p.wait(100)
+    assert p.awake and bright() == 10
+    p.press("X")  # works at once
+    assert bright() == 75 and p.number("fake_skips") == 1
+    p.wait(29000)
+    assert bright() == 75
+    p.wait(1500)
+    assert bright() == 10
+    p.lib.fake_toggle()  # paused from the earbuds
+    p.wait(100)
+    assert bright() == 75
+    p.lib.fake_toggle()
+    p.lib.ui_load_setting(SCREEN_PLAYING, 2)
+    p.wait(29000)
+    assert p.awake
+    p.wait(1500)
+    assert not p.awake and bright() == 0
+    draws = p.draws
+    p.wait(5000)
+    assert p.draws == draws
+    p.press("+")
+    assert not p.awake and p.volume == 75
+    p.press("X")
+    assert p.awake and p.number("fake_skips") == 1  # only woke it
+    p.wait(31000)
+    assert not p.awake
+    p.press("A")
+    p.press("A")  # paused: the logo as usual, not dark
+    p.wait(31000)
+    assert p.awake
+
+
 def test_playing_press_that_wakes_does_not_skip() -> None:
     p = Player()
     p.press("YAAA")

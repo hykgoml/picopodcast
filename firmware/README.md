@@ -104,6 +104,10 @@ Settings), and the screen goes dark after 20 minutes. Any of the four screen but
 the screen back and does nothing else. Playing counts as use, so both times start when it
 stops; a screen that is already dark stays dark if the earbuds start it.
 
+Playing screen, in Settings, chooses what the screen does 30 seconds after the last button press
+during playing: stay on, dim or turn off. A button press on a dimmed screen works at once; on a
+dark screen, the first press only brings it back.
+
 The picture is `assets/logo.svg`. After changing it, run `uv run tools/make_logo.py`, then
 `uv run tools/make_logo_gif.py` for the moving picture on the main page.
 

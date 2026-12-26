@@ -211,7 +211,7 @@ positions do not return after a clear.
   "settings": {
     "skip_back_s": 15, "skip_forward_s": 30, "max_volume": 80, "brightness": 75,
     "screen_timeout_s": 60, "autoplay": true, "sleep_timer_min": 0, "status_light": 1,
-    "sound_bars": 1
+    "sound_bars": 1, "screen_while_playing": 0
   },
   "requests": {"pair_headphones": 0, "forget_headphones": 0, "clear_progress": 0}
 }

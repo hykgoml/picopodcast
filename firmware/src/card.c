@@ -24,7 +24,7 @@ static DWORD audio_map[512]; // where the pieces of an open book are, so that ju
 
 static const char *const setting_names[CARD_SETTINGS] = {
     "skip_back_s", "skip_forward_s", "max_volume", "brightness", "screen_timeout_s", "autoplay", "sleep_timer_min",
-    "status_light", "sound_bars"};
+    "status_light", "sound_bars", "screen_while_playing"};
 static const char *const request_names[REQUESTS] = {"pair_headphones", "forget_headphones", "clear_progress"};
 
 // Reading JSON files
