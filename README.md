@@ -22,9 +22,10 @@ It comes in two parts:
 
 ## What you need
 
-<p align="center"><img src="docs/images/photo-player.jpg" width="380" alt="The player on its workbench: a Pico 2 W and the display plugged into an expander board"></p>
+<p align="center"><img src="docs/images/photo-player.jpg" width="560" alt="The wired player: the display and a Pico 2 W on an expander board, with the card reader and a volume button on jumper wires"></p>
 
-The player as it is now, on an expander board. A case comes later. (This photo is from before Books was added.)
+The whole player, on an expander board until it gets a case: the display at the top, the Pico below
+it, the card reader at the left, and one of the two volume buttons at the bottom.
 
 | Part | How many | Price | Notes |
 |---|---|---|---|
