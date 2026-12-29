@@ -42,13 +42,17 @@ it, the card reader at the left, and one of the two volume buttons at the bottom
 You also need a Mac, for podsync and to build the firmware, and a soldering iron if the Pico or
 card reader comes without its pins attached.
 
-**For a battery version later.** These are the parts being considered. The firmware does not
-support them yet.
+**To run it from a battery.** These are optional. See [Add a battery](#add-a-battery).
 
-| Part | Price | Notes |
-|---|---|---|
-| Pimoroni Pico LiPo 2 XL W | $23 | Replaces the Pico 2 W. Has USB-C, battery charging, and 8 MB more memory |
-| Pimoroni LiPo SHIM for Pico | $9 | Or this, to add a battery to the Pico 2 W |
+| Part | Notes |
+|---|---|
+| TP4056 USB-C charger board with battery protection | The kind with B+, B-, OUT+ and OUT- pads |
+| 3.7 V lithium battery, one cell | Tested with a 2000 mAh MakerFocus. These boards usually charge at 1 A, too much for a small battery |
+| Slide switch, three pins | Turns the player off |
+| 1N5817 Schottky diode | Keeps the Pico's USB power out of the battery. 1N5818 and 1N5819 also work |
+
+The Pimoroni Pico LiPo 2 XL W ($23) would do all of this on one board, in place of the Pico 2 W.
+It has not been tried.
 
 Prices are Pimoroni's in December 2026, before shipping.
 
@@ -188,6 +192,28 @@ seconds for each hour of sound. Your own files are never changed.
 USB takes about half a minute for each hour of podcasts, and 6 to 15 minutes for a book. A card
 reader is much quicker for many books.
 
+## Add a battery
+
+This wiring works on one player so far. Unplug both USB cables first, and connect the battery last.
+
+![Battery wiring: OUT+ goes to the switch's middle pin, a switch end pin through the diode to VSYS (pin 39) with the stripe towards the Pico, OUT- to GND (pin 38), and the battery to B+ and B-](docs/images/battery-wiring.svg)
+
+- **Do not leave out the diode.** Without it, the Pico's USB power can reach the battery and bypass the charger.
+- **Take ground from OUT-, not B-.** B- bypasses the battery protection.
+- **Check the battery with a meter.** Not every battery has red as positive, and connecting it backwards can destroy the board.
+- **Never let the battery's wires touch.** If you have to cut them, cut one at a time.
+- **Insulate it.** Keep the battery away from solder points and sharp edges.
+
+Before you connect the battery, check the diode: plug in the Pico's USB cable, turn the switch on,
+and measure from OUT+ to OUT-. It should be well below the voltage at VSYS. If it is about the
+same, the diode is backwards or faulty.
+
+If OUT+ reads 0 V once the battery is connected, plug the charger board into USB-C for a moment to
+wake its protection.
+
+The charger board's USB-C port only charges. Syncing still uses the Pico's own port. Charge with
+the switch off, so the board can tell when the battery is full.
+
 ## If something goes wrong
 
 | Problem | Try |
@@ -202,7 +228,7 @@ reader is much quicker for many books.
 ## Good to know
 
 - This is a hobby project, tested with one player and one pair of earbuds (EarFun Free 2S).
-- It has no battery support yet, so it runs from USB power.
+- It runs from USB power or [a battery you add](#add-a-battery). It does not show how much charge is left.
 - Books with copy protection cannot be imported.
 - The player shows up to 1,000 episodes from 200 shows, and 200 books.
 
